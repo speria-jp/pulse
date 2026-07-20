@@ -1,0 +1,19 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.wrangler/
+coverage/
+
+# CLI に同梱する生成物（ソースからビルドで再生成する）
+packages/cli/assets/worker.js
+packages/cli/README.md
+
+# ローカル作業用
+docs/private/
+CLAUDE.local.md
+
+# ローカル設定・秘密
+.dev.vars
+.env
+.env.*
+!.env.example

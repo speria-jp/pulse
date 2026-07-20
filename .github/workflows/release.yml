@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    # A tag push alone must not reach npm. Anyone with `contents: write` can tag
+    # any commit, and this package is the bootstrap that deploys to a user's own
+    # Cloudflare account — `pulse setup` resolves a Cloudflare API token from
+    # wrangler's login state, so a malicious version reaches those credentials. npm
+    # has no real unpublish, so the mistake is not recoverable.
+    #
+    # Two protections, and they cover different things:
+    #   - This `environment` pauses the job for a reviewer. Configure the npm
+    #     trusted publisher with Environment = `release` as well, so npm rejects an
+    #     OIDC token that did not come from here — then the binding holds even if
+    #     this setting is removed.
+    #   - A repository ruleset on `refs/tags/v*` restricts who can create the tag
+    #     in the first place, which is what this block cannot do.
+    #
+    # Neither stops a compromised maintainer account: whoever can push the tag can
+    # also approve the deployment. They stop accidents and separate "can write"
+    # from "can release".
+    environment: release
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: "https://registry.npmjs.org"
+
+      # `npm publish` publishes whatever version package.json holds, regardless of
+      # the tag that triggered this run, so v0.1.1 can quietly ship 0.1.0. Fail
+      # before anything is built.
+      - name: Verify the tag matches the published version
+        working-directory: packages/cli
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          pkg_version="$(node -p 'require("./package.json").version')"
+          if [ "$tag_version" != "$pkg_version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} implies version ${tag_version}, but packages/cli/package.json is ${pkg_version}"
+            exit 1
+          fi
+          echo "publishing ${pkg_version} from ${GITHUB_REF_NAME}"
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+      - name: Publish @pulse-sh/cli
+        working-directory: packages/cli
+        run: npm publish --provenance --access public

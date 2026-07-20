@@ -1,0 +1,31 @@
+packages:
+  - "packages/*"
+  - "packages/sources/*"
+
+allowBuilds:
+  esbuild: true
+  sharp: false
+  workerd: true
+
+# Wait 24 hours after a version is published before installing it, so a compromised
+# release has time to be found and pulled. `trustLockfile` is left at its default
+# (false), which means the check also re-applies to every lockfile entry on install:
+# a pull request that bumps a dependency to a freshly published version cannot go
+# green until that version has aged. The cost is that our own dependency bumps also
+# wait a day — that is the same mechanism, not a side effect to work around.
+minimumReleaseAge: 1440
+
+# Dependency versions are managed centrally here; each package refers to them with `catalog:`
+catalog:
+  typescript: "7.0.2"
+  oxlint: "1.74.0"
+  oxfmt: "0.59.0"
+  vitest: "4.1.10"
+  "@cloudflare/vitest-pool-workers": "0.18.6"
+  "@cloudflare/workers-types": "5.20260719.1"
+  wrangler: "4.112.0"
+  hono: "4.12.31"
+  zod: "4.4.3"
+  "@clack/prompts": "1.7.0"
+  neverthrow: "8.2.0"
+  "@types/node": "24.10.0"

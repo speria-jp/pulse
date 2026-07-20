@@ -1,0 +1,4 @@
+# oxfmt / prettier が参照する ignore。手書きの散文 markdown は整形対象外にする。
+docs/**
+*.md
+pnpm-lock.yaml

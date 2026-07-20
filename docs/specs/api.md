@@ -1,0 +1,252 @@
+# Worker API
+
+The normative specification for HTTP endpoints exposed by the Pulse Worker (list and request /
+response formats). See `security.md` for the background on authentication design and
+`architecture.md` §4 for delivery semantics.
+
+---
+
+## 1. Overview
+
+The Worker API consists of 4 groups with different authentication methods.
+
+| API group | Path | Authentication | Purpose |
+|---|---|---|---|
+| ingress | `POST /webhook/{source}` | source signature verification | Receiving webhooks from SaaS |
+| consumer API | `/events*` | `Authorization: Bearer <consumer credential>` | Event pull / lease / ack (data plane) |
+| admin API | `/admin/*` | `Authorization: Bearer <admin token>` | Administrative operations (control plane) |
+| connect | `/connect/github*` | short-lived session nonce (URL) | Browser-based GitHub App Manifest flow |
+
+Common notes:
+
+- **fail-closed**: If a required secret (`ADMIN_TOKEN` / `CONSUMER_CREDENTIAL` / `ENCRYPTION_KEY`)
+  is not set, all requests return 503 (`security.md` §5).
+- **Error format**: `{ "code": string, "message": string }`. The `code` to HTTP status mapping is
+  `invalid_request`=400 / `unauthorized`=401 / `forbidden`=403 / `not_found`=404 /
+  `lease_conflict`=409 / other=500 (`docs/conventions.md` §1.4).
+- `message` names the parameter that was wrong and the bound it violated. It does not echo the
+  request body or the rejected value back to the caller: a validator's own error text carries the
+  input with it, which turns every 400 into a reflection of attacker-chosen bytes and makes the
+  message unstable across dependency upgrades. Event IDs and lease IDs are exempt — they are
+  Pulse-issued identifiers, and naming them is what makes a 404 or 409 diagnosable.
+- Credentials are sent only via the Authorization header, never in the URL.
+  Only a short-lived session nonce appears in the URL.
+
+---
+
+## 2. ingress
+
+### POST /webhook/{source}
+
+Receives a webhook from SaaS. Authentication is the source adapter's signature verification
+(`events.md` §5, `security.md` §3).
+
+- Unregistered source: 404 / missing or mismatched signature: 401 / source secret not registered
+  or not decryptable (fail-closed): 503 / body size exceeded: 413 / JSON parse failure or an
+  envelope that violates the schema: 400
+- Checks are ordered by cost, so an unauthenticated caller cannot drive a Durable Object round trip
+  and an AES decrypt with an unsigned request: unknown source → declared `Content-Length` →
+  missing signature header → actual body size → secret lookup → signature verification
+  (`events.md` §5)
+- The 503 body does not say *which* secret is missing. The endpoint is public, and the previous
+  message told an anonymous caller whether setup had completed
+- Evaluates the routing configuration and enqueues to every matching inbox (`architecture.md` §3.1)
+
+Response (200):
+
+```jsonc
+// One entry per matching inbox: each inbox is a separate Durable Object and issues its own
+// event ID for its own copy, so there is no single `event_id` for a fan-out
+{ "inboxes": [{ "inbox": "default", "event_id": "evt_...", "duplicate": false }] }
+// When no inbox matches (drop; 2xx to avoid triggering a redelivery)
+{ "dropped": true }
+```
+
+Fan-out is **not atomic** — the inboxes are separate Durable Objects with separate
+transactions. What the endpoint guarantees instead is that a partial fan-out is visible and
+repairable:
+
+- Every matching inbox is attempted. A failing inbox no longer stops the ones after it from
+  being tried at all
+- **Any failure makes the response 500**, even when other inboxes succeeded. A 2xx shows green
+  in the source's delivery UI, and neither GitHub nor Sentry redelivers automatically — a manual
+  redelivery is the only repair path, so a partial fan-out reported as success is one nobody
+  ever fixes
+- A redelivery repairs it rather than duplicating: deduplication is per inbox
+  (`architecture.md` §4.3), so inboxes that already hold the event answer `duplicate: true` and
+  only the missing copies are written
+- The failure is recorded as a structured `fanout_failed` log line naming which inboxes were
+  written and which were not
+
+---
+
+## 3. consumer API
+
+Common to all endpoints:
+
+- Authentication: `Authorization: Bearer <consumer credential>` (mismatch returns 401)
+- The target inbox is selected with `?inbox=<name>` (defaults to `default`; the name must match
+  `[a-zA-Z0-9][a-zA-Z0-9_-]*` and be at most 64 characters, an invalid name returns 400). The same
+  constraint is the key type of the routing config, so a name that ingress can write to is always a
+  name a consumer can read from
+- A well-formed name that the **deployed routing config does not declare** returns 404
+  `not_found`. A Durable Object is addressed by name and addressing one creates it, so without
+  this check a typo (`?inbox=securty-alerts`) minted an empty Durable Object and answered every
+  poll with `200 []` — indistinguishable from the inbox the operator meant simply being quiet.
+  The rejected name is not echoed back (§1). When no routing config is deployed the only accepted
+  name is `default`, which is exactly what ingress routes to in that case
+  (`architecture.md` §3.1)
+- The normative source for event types (`AvailableEvent` / `LeasedEvent` / `PeekEvent`) is
+  `packages/shared/src/inbox-store.ts`. The notification and listing endpoints do not include the
+  payload; only claim / claim-next return the payload
+
+### GET /events — listAvailable
+
+Lists pending events (for notification; no payload).
+
+- query: `max` (integer 1-1000), `wait_seconds` (integer 0-30; long poll: waits up to this many
+  seconds for an event to appear. Out of range returns 400)
+- Response: `AvailableEvent[]`
+
+### GET /events/peek — peek
+
+Peeks at events without changing their state.
+
+- query: `max` (integer 1-1000), `status` (`pending | leased | completed | dead_lettered`)
+- Response: `PeekEvent[]` (no payload)
+
+### GET /events/{id} — one event's metadata
+
+Looks up a single event by ID, in any status, without changing its state.
+
+- Response: `PeekEvent` (no payload — the same shape peek returns for one row)
+- An ID that does not exist in this inbox returns 404 `not_found`
+
+This exists because a single event cannot be found by listing. `peek` returns a bounded window
+ordered by `received_at` ascending, so `pulse event show` — which filtered a `peek` result
+client-side — could only ever find the oldest `max` events, and reported anything past that as "not
+found". The events an operator actually inspects are the ones just notified about, i.e. the newest,
+which is exactly the unreachable end. Raising the limit moves the cliff instead of removing it, and
+an unbounded limit is what `max` exists to prevent (§3), so the lookup has to be by key.
+
+It returns metadata only, like peek: the payload is delivered by `claim` / `claim-next`, once a
+consumer has taken responsibility for the event (`security.md` §2).
+
+Leases up to N events matching `pending AND available_at <= now`, oldest first.
+
+- body: `{ "max"?: number, "lease_duration_seconds"?: number }` (`max` 1-1000;
+  `lease_duration_seconds` 1-3600, defaults to 300)
+- Response: `LeasedEvent[]` (includes payload and lease information)
+
+### POST /events/{id}/claim — claim
+
+Leases an event by ID. Returns 409 `lease_conflict` if the target is not pending, or 404 if it
+does not exist.
+
+- body: `{ "lease_duration_seconds"?: number }` (1-3600; defaults to 300). The upper bound
+  matters because retention never deletes a leased event, so an unbounded lease would pin an event
+  and its payload indefinitely
+- Response: `LeasedEvent`
+
+### POST /events/{id}/ack — ack
+
+Reports successful processing. Accepted only if `event_id + lease_id` matches the current lease
+(mismatch returns 409).
+
+- header: `X-Lease-Id` (required; missing returns 400)
+- Response: `{ "ok": true }`
+
+### POST /events/{id}/retry — retry
+
+Reports a retryable failure. Lease validation is the same as ack.
+
+- header: `X-Lease-Id` (required)
+- body: `{ "delay_seconds"?: number }` (integer 0-86400; backoff)
+- Response: `{ "ok": true }`
+
+---
+
+## 4. admin API
+
+Common to all endpoints: `Authorization: Bearer <admin token>`. A missing header, a non-Bearer
+format, or a token mismatch returns 401. A token passed via query string is not accepted
+(`security.md` §5). Every response — including the 401 — carries `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`, since these are control-plane responses and one of them returns
+a session nonce (`security.md` §5.2).
+
+### POST /admin/sessions
+
+Issues a short-lived session nonce for the browser path (connect flow). TTL is 10 minutes, and
+only one session may be valid at a time (reissuing invalidates the previous session).
+
+The GitHub login the App is expected to belong to is bound to the session and checked at the
+callback (`security.md` §5.1); it is required, so a session can never be issued without it.
+
+- body: `{ "expected_owner": string }` — a GitHub user or organization login (1–39 characters,
+  alphanumerics and single interior hyphens). Missing, malformed, or not a string returns 400
+- Response: `{ "session": string, "expires_at": string }` (ISO 8601)
+
+### GET /admin/status
+
+Confirms deploy propagation. Returns the `DEPLOY_ID` injected at deploy time; the CLI polls until
+the ID it injected is returned.
+
+- Response: `{ "deploy_id": string | null }`
+
+### GET /admin/sources/{source}/status
+
+The provisioning health of one source. Never includes the credential or any decrypted value. A
+source not in the adapter registry returns 404.
+
+- Response: `{ "secret_configured": boolean, "secret_decryptable": boolean }`
+- For `github`, additionally: `{ "app_created": boolean, "created_at": string | null }` (ISO 8601).
+  `created_at` is when the App credential was stored, used to detect completion of `--recreate`
+  (by the value changing)
+
+`secret_decryptable` is answered by **attempting the decrypt** with the live `ENCRYPTION_KEY`
+binding and reporting whether it succeeded — not by comparing a stored key fingerprint. Deciding it
+this way needs no stored state, so it works on an instance provisioned before the field existed,
+and it measures the thing that matters rather than a proxy for it.
+
+The signal exists because a mismatched `ENCRYPTION_KEY` is otherwise invisible. Every other status
+this API reports comes from Durable Object storage, which a key change does not touch: `app_created`
+stays true, `created_at` keeps its old value, and the instance looks provisioned while
+`POST /webhook/{source}` fails on every delivery (`security.md` §6). It is reported per source
+because each source has its own `webhook_secret:{source}`, so one can be readable while another
+is not.
+
+### PUT /admin/sources/{source}/secret
+
+Encrypts and stores the source's webhook secret under `webhook_secret:{source}` (idempotent;
+re-running replaces the value).
+
+- body: `{ "secret": string }` (empty or missing returns 400)
+- Response: `{ "ok": true, "source": string }`
+
+---
+
+## 5. connect (browser-facing)
+
+Protected by the session nonce (`security.md` §5). A missing, mismatched, or expired session
+returns 403 (the manifest content is also not returned).
+
+Every HTML response carries `Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
+`X-Content-Type-Options: nosniff`, and a `Content-Security-Policy` (`security.md` §5.2).
+
+### GET /connect/github?session={session}
+
+The entry page (HTML) for the GitHub App Manifest flow. Displaying the page does not consume the
+session. The App name carries a random suffix so recreated Apps stay distinguishable; it is
+generated per page render and is **not** derived from the session value (`security.md` §5.2). The
+manifest's absolute URLs come from the `WORKER_ORIGIN` binding, not the request Host
+(`security.md` §5.3).
+
+### GET /connect/github/callback?code={code}&state={session}
+
+The redirect target from GitHub. A `code` that is not `[A-Za-z0-9_-]{1,256}` returns 400 without
+calling GitHub. Matches `state` against the session, exchanges the code for an
+App credential, verifies the created App's owner against the session's `expected_owner`, and stores
+the credential encrypted. Invalidates the session on success (ensuring the creation flow runs only
+once). On code exchange failure, returns 502 and does not invalidate the session (retry is possible
+within the TTL). **On owner mismatch, returns 403, stores nothing, and does not invalidate the
+session** (`security.md` §5.1). The response is HTML (success or error page).

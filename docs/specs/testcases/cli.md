@@ -1,0 +1,217 @@
+# cli
+
+Scope: the pulse CLI commands. Layer: cli (run against a mock API server).
+
+## pulse setup
+
+The Cloudflare API and GitHub are mocked.
+
+- On first run with neither `--name` nor a profile, prints an error to stderr and exits non-zero
+- On first run, generates the consumer credential / admin token / encryption key and includes
+  them in the Worker version upload as `secret_text` bindings (`ADMIN_TOKEN`, etc.)
+- The code and the secrets are included in a single version upload (secrets are not sent in a
+  separate step)
+- The version upload includes a `DEPLOY_ID` unique to this deploy as a plain text binding
+- Creates the profile directory (`~/.config/pulse/profiles/<name>/`) and writes config.json with
+  worker_name / endpoint / credential / encryption_key / admin_token /
+  cloudflare_account_id at mode 0600
+- On first-time setup, sets the default profile in the current file
+- **On re-run, reuses the profile's existing secrets** (does not regenerate them)
+- When `--name` is omitted, resolves the profile via the profile selection rule
+  (--profile / PULSE_PROFILE / current)
+- After deploying, waits until `GET /admin/status` returns the `DEPLOY_ID` just injected
+  (confirming the new version has propagated)
+- If `GET /admin/sources/github/status` returns `app_created: true`, skips the
+  Manifest flow, prints "already configured", and exits successfully
+- If `app_created: false`, tells the user to run `pulse connect github` and exits successfully
+  (does not open a browser or issue a session)
+- If the Cloudflare API fails, exits non-zero with an error on stderr, and does not leave the
+  config file in a half-written state
+
+### encryption key safety (`security.md` §6.1)
+
+- **A profile with `credential` / `admin_token` but no `encryption_key` is a hard error**: setup
+  exits non-zero before deploying anything, and the message names both the recovery path and
+  `--force-new-encryption-key`. No Worker upload is attempted and config.json is not rewritten
+- `--force-new-encryption-key` on that same profile proceeds, generates a key, and deploys
+- A profile missing only `admin_token` (with `encryption_key` present) still proceeds and generates
+  it — the stored ciphertext is unaffected, so that case is a warning, not an error
+- **An existing config.json that does not load is a hard error, not a first run**: invalid JSON, a
+  missing required field (`credential`), and an `endpoint` the schema rejects each stop setup
+  before any deploy, and the file is left untouched. Treating it as a first run would regenerate
+  the encryption key over a live instance
+- A first run (no config.json at all) is unaffected: there is nothing encrypted yet
+- When `GET /admin/sources/github/status` reports `secret_decryptable: false`, setup exits non-zero
+  and does **not** print "already configured", even though `app_created` is true
+- When it reports `secret_decryptable: true`, the existing "already configured" path is unchanged
+
+## pulse deploy
+
+The Cloudflare API is mocked.
+
+- Redeploys the Worker using the profile's worker_name and stored secrets
+  (credential / admin_token / encryption_key) (does not regenerate the secrets)
+- If the profile is missing or secrets are missing, tells the user to run `pulse setup` and
+  exits with an error
+- Does not touch the GitHub App or Manifest flow (does not open a browser)
+- Injects a new `DEPLOY_ID` and waits until `GET /admin/status` returns it,
+  confirming propagation
+- Includes the config's `routing` as a plain text binding in the version upload
+  (shared by setup / deploy)
+- If `routing` is malformed, exits with an error before deploying
+
+## pulse connect
+
+The Worker (`/admin/*`) is mocked.
+
+- Calls to the admin API authenticate with an `Authorization: Bearer <admin_token>` header
+  (does not include the token in the URL)
+- github: when not connected, issues a session via `POST /admin/sessions`,
+  opens (or prints) the `/connect/github?session=...` URL in a browser,
+  polls `/admin/sources/github/status`, and prints "connected" once complete
+- github: when already connected, prints "already connected" and exits 0 (idempotent)
+- github: with `--recreate`, proceeds even when already connected, detects completion via
+  the change in `created_at`, and tells the user to manually delete the old App
+- github: sends the expected App owner in the `POST /admin/sessions` body (`security.md` §5.1)
+- github: prints the session-bearing connect URL when the browser could not be launched; when the
+  launch succeeds, stderr says the browser was opened and **does not contain the URL or the session
+  value** (`security.md` §5.2). The launch is swapped out via `PULSE_BROWSER_BIN` (a binary that
+  exits 0 or non-zero); `PULSE_NO_BROWSER=1` skips the launch entirely and prints the URL
+- github: `--owner` takes precedence over `github_owner` in the config and is saved to the profile
+- github: with `github_owner` already in the config and no `--owner`, uses the saved value and
+  does not prompt
+- github: a malformed `--owner` exits non-zero before any request is sent
+- github: with no `--owner`, no saved `github_owner`, and stdin not a TTY, exits non-zero telling
+  the user to pass `--owner` (does not hang on a prompt and does not issue a session)
+- sentry: prompts for the client secret and registers it via `PUT /admin/sources/sentry/secret`
+- If the profile is missing or admin_token is missing, tells the user to run `pulse setup` and
+  exits with an error
+- An unsupported source (e.g. `pulse connect slack`) exits with an error listing the
+  supported sources
+
+## Cloudflare authentication (wrangler token)
+
+Layer: cli (unit. The wrangler config file and the refresh command are swapped out via a
+temp HOME / `PULSE_WRANGLER_BIN`).
+
+- If the wrangler config's `oauth_token` is within its expiration, returns it as-is (does not
+  run the refresh command)
+- If `expiration_time` is absent, returns the token as-is (legacy behavior)
+- If `expiration_time` has expired, runs `wrangler whoami`, then re-reads and returns the new
+  token from the refreshed config file
+- If the refresh fails (wrangler not found / non-zero exit), returns null (treated as not
+  logged in)
+- If the wrangler config file does not exist, returns null
+- The refresh candidates are only already-installed wranglers: no candidate fetches a package
+  (`npx` / `pnpm dlx` / `bunx`). The list used to end in `npx --yes wrangler`, which downloads
+  an unpinned, unverified version into a process holding Cloudflare credentials
+- An explicit `PULSE_WRANGLER_BIN` is the only candidate when set (it is the test seam, and
+  overriding it must not silently re-enable a fallback)
+- A failed refresh says so and names the fix; otherwise the wrangler option merely disappears
+  from the auth menu, which reads as "pulse forgot I am logged in"
+
+## Config and profiles
+
+- Reads the config of the profile specified with `--profile <name>`
+- When `--profile` is omitted, uses the `PULSE_PROFILE` environment variable
+- When that is also absent, uses the default profile in `~/.config/pulse/current`
+- When none of these are set, prints a clear error to stderr and exits non-zero
+- If a required config field (endpoint / credential) is missing, exits with an error
+- A profile name that is not `[a-zA-Z0-9][a-zA-Z0-9_-]*` (or is over 64 characters) is rejected
+  wherever it enters — `--profile`, `PULSE_PROFILE`, the `current` file, and `setup --name`.
+  `../../evil`, an absolute path, and `..` must not read or write outside
+  `~/.config/pulse/profiles/`
+- An `endpoint` that is not `https:` is rejected, except for an `http:` loopback host
+  (`localhost`, `127.0.0.1`, `[::1]`) — every request carries a credential in a header
+- `~/.config/pulse` and each profile directory are created with mode 0700, and an existing
+  directory with looser permissions is tightened
+- A config write that fails partway through leaves the previous config.json intact (the write
+  goes to a temporary file in the same directory and is renamed into place)
+- The temporary file is created with mode 0600, so the secrets are never briefly world-readable
+
+## pulse profile
+
+- `pulse profile list` lists all profiles, marking the current one with `*`
+- `pulse profile use <name>` switches the current profile
+- `use` with a nonexistent profile name exits with an error
+- `pulse profile show` displays the current profile's config
+
+## pulse listen
+
+- Outputs one line of JSONL per event to stdout as events become available
+- The output line conforms to the `pulse.event.available` schema
+- The output line includes the entire `subject` and does not have source-specific
+  fields at the top level (the format change in events.md §3)
+- The output does not include the payload
+- Diagnostic logs (connection, reconnect, errors) are not written to stdout (stderr only)
+- The same event is not output twice within the same process
+- On a transient API failure, reconnects with backoff and continues output, and reports it on
+  stderr rather than discarding it
+- A 404 (unknown inbox), 401, or 400 exits non-zero instead of polling on — polling cannot fix
+  any of them, and staying alive silently is what made a typo'd inbox look like a quiet one
+- An event left unclaimed is output again after the process restarts
+- Once the set of already-seen IDs exceeds the limit, the oldest IDs are discarded first
+  (re-output of discarded IDs is acceptable). Recorded as `it.skip` in `listen.test.ts`:
+  exercising the 10,000-entry cap is too costly for this suite
+
+## pulse claim / ack / retry
+
+- A successful claim outputs the envelope and lease info as JSON, exit 0
+- A claim conflict (409) exits non-zero with the error on stderr
+- A successful ack / retry exits 0
+- A `--lease` mismatch (409) exits non-zero
+- `retry --delay 5m` passes the delay to the API
+
+## pulse event show
+
+- Outputs the envelope metadata for the requested event
+- Never outputs a payload (`security.md` §2). Asserted against a read path that returns metadata
+  only, matching what the worker's `GET /events/:id` actually selects
+- Looks the event up by ID via `GET /events/:id` rather than filtering a `peek` window, so an event
+  outside the oldest N is still found
+- An unknown event ID exits non-zero
+
+## pulse inbox list / peek
+
+- `list` shows each inbox's counts (pending / leased / dead letter)
+- `list` shows every inbox declared in the routing config, one inbox per line
+  (only the selected inbox if routing is unset)
+- `peek` does not change the event's state
+- The `--inbox <name>` global option selects the target inbox and passes it to the
+  API as the `inbox` query parameter (shared by consumer commands such as listen / peek)
+
+## pulse inbox create / update / delete
+
+The Cloudflare API is mocked (verifies that deploy is actually run).
+
+- `create` appends the inbox to the config's routing and runs deploy
+  (the new inbox appears in the version upload's ROUTING_CONFIG)
+- `create` without `--subscribe` exits with an error
+- `create` with an existing name exits with an error, telling the user to use update
+- `create` on a profile with no routing set materializes the implicit default catch-all
+  as an explicit rule in the config before adding the new one
+- `update` replaces the subscribe rules and runs deploy
+- `update` with a nonexistent name exits with an error, telling the user to use create
+- `delete` removes the inbox from routing and runs deploy, telling the user that
+  remaining events will be cleared by retention
+- `delete` with a nonexistent name exits with an error
+- With `--no-deploy`, only edits the config and does not call the Cloudflare API
+- An invalid `--subscribe` format (no source, invalid pattern) exits with an error without
+  changing the config
+
+## pulse run
+
+- Claims an event and passes the envelope JSON to the child process's stdin
+- Acks if the child process exits 0
+- Retries if the child process exits non-zero
+- Kills and retries if the child process times out
+- Rejects with an error before running if the command timeout is set to at least the
+  lease duration
+- Processes at most N events with `--max N`, then exits
+- If there are no pending events, does nothing and exits 0
+
+## pulse next
+
+- With `--wait 60s`, leases the event and outputs JSON if one arrives within the period
+- If no event arrives within the period, outputs nothing and exits with a distinguishable
+  exit code

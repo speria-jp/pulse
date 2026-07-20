@@ -1,0 +1,472 @@
+# CLI
+
+Interface definition for the Pulse CLI. See `docs/specs/events.md` for the format of
+delivered events.
+
+---
+
+## 1. Principles
+
+- Machine-readable output (`--json` / JSONL) is a first-class citizen, on the assumption
+  that agents operate the CLI directly.
+- stdout is reserved for data; diagnostic logs go to stderr.
+- Raw payloads and untrusted text are not printed unless explicitly requested
+  (see `docs/specs/security.md` for the trust boundary).
+
+---
+
+## 1.1. Configuration file and profiles
+
+### Directory structure
+
+```text
+~/.config/pulse/
+  current                    ← default profile name (single line of text)
+  profiles/
+    my-pulse/
+      config.json            ← endpoint / credential / inbox / worker_name
+    team-inbox/
+      config.json
+```
+
+### config.json format
+
+```jsonc
+{
+  "worker_name": "my-pulse",           // Worker name on Cloudflare
+  "endpoint": "https://my-pulse.xxx.workers.dev",
+  "credential": "...",                  // consumer credential
+  "inbox": "default",                   // default inbox name
+  "encryption_key": "...",              // App credential encryption key (re-injected on redeploy)
+  "admin_token": "...",                 // admin token (long-lived credential for the admin API)
+  "cloudflare_account_id": "...",       // target Cloudflare account for deployment
+  "cloudflare_auth": "wrangler",        // auth method: "wrangler" | "env"
+  "github_owner": "octocat",            // GitHub login expected to own the App (§2.3, security.md §5.1)
+  "routing": {                          // routing configuration (optional. architecture.md §3.1)
+    "inboxes": {
+      "default": { "subscribe": [{ "source": "github", "event_types": ["*"] }] }
+    }
+  }
+}
+```
+
+`routing` is the normative source for the routing configuration; `pulse setup` /
+`pulse deploy` inject it into the Worker as a plain text binding. If omitted, the default is
+"the `default` inbox subscribes to all events". Configuration changes take effect via
+`pulse deploy`.
+
+`endpoint` must be an `https:` URL, or an `http:` URL whose host is loopback
+(`localhost`, `127.0.0.1`, `[::1]`). Every request to it carries the consumer credential or the
+admin token in an `Authorization` header, so a plain-`http:` endpoint hands both to anything on
+the path. Loopback is exempt because it never reaches the network, which is what `wrangler dev`
+and the test servers use.
+
+Because config.json contains secrets (credential / encryption_key / admin_token), it is
+written with permission 0600, and `~/.config/pulse` and the profile directories are created
+with 0700 — the file mode protects the secrets, but a 0755 directory still lists which
+instances exist to every local account. The write is atomic: config.json is written to a
+temporary file in the same directory and renamed over the target, because a crash partway
+through an in-place rewrite leaves a truncated file, and losing `encryption_key` makes every
+webhook secret already stored in the Worker undecryptable. The Cloudflare API token itself is
+never stored (it is resolved each time from wrangler's login state or environment variables, per
+`cloudflare_auth`).
+
+When using wrangler's login state, check `expiration_time` in the wrangler config file. If it
+has expired (or is about to expire), run `wrangler whoami` as a subprocess to let wrangler
+refresh its own token, then reload it. The refresh token is rotated, so pulse must never
+consume it directly (doing so would break wrangler's own login). If the refresh fails, say so
+and name the fix (`wrangler login`), then treat the state as not logged in and fall back to
+prompting for an auth method in interactive mode — reporting matters here because the only
+other symptom is the wrangler option quietly vanishing from the menu.
+
+The subprocess is only ever an **already-installed** wrangler: the one resolved from pulse's own
+module graph, or one on `PATH`. Pulse does not fetch a package to perform the refresh. The
+candidate list used to end in `npx --yes wrangler`, which downloads whatever version is
+currently published, unpinned and unverified, into a process that is at that moment holding
+Cloudflare credentials — a large blast radius bought for one saved keystroke, since the refresh
+already fails over to "run `wrangler login` and retry, or choose another auth method".
+
+### Profile selection
+
+The profile is determined by the following precedence:
+
+1. The `--profile <name>` option (common to all commands)
+2. The `PULSE_PROFILE` environment variable
+3. The contents of `~/.config/pulse/current`
+4. If none apply, an error
+
+A profile name is at most 64 characters matching `[a-zA-Z0-9][a-zA-Z0-9_-]*`, and is validated
+wherever it enters — the option, the environment variable, and the `current` file. The name is a
+path segment under `profiles/`, so without that check `--profile ../../..` reads and writes
+outside the config directory entirely; it is also the default Worker name, so a name Cloudflare
+cannot accept is better refused locally than halfway through a deploy.
+
+### Profile management commands
+
+```console
+pulse profile list              # list profiles (* = current)
+pulse profile use <name>        # switch the default profile
+pulse profile show [<name>]     # show config.json contents
+```
+
+---
+
+## 2. pulse setup / pulse deploy / pulse connect
+
+See `docs/specs/architecture.md` §6 for the overall picture and `docs/specs/security.md` §5
+for security. The prerequisite is a Cloudflare account and its API token (or wrangler's
+login state).
+
+Division of responsibilities:
+
+```text
+setup   = configure the instance (may create state: generate secrets, create profile)
+deploy  = apply code and configuration (creates no state: only reapplies saved state)
+connect = connect to a source (source-specific flow. GitHub uses the App Manifest flow)
+```
+
+The split exists because a single do-everything command was actively harmful. Regenerating
+secrets on every run left the App credential in DO storage encrypted under a key that no
+longer existed, and having no code-only path pushed users toward `wrangler deploy`, which
+deploys under the wrong Worker name. Separating them makes `setup` idempotent — it inspects
+the current state and performs only the missing steps.
+
+The boundary that matters is **only `setup` may create state**. Folding it into a
+"deploy, creating the instance if absent" command would mean a typo in a profile name
+silently provisions a second Worker with fresh secrets instead of failing. Likewise,
+`connect` is separate so that a browser never opens as a side effect of configuring an
+instance; connecting a source is a distinct decision from deploying one.
+
+### 2.1 pulse setup (idempotent)
+
+An idempotent command that converges the instance to a "configured" state. It is safe to run
+any number of times, and if interrupted, re-running it resumes from where it left off.
+
+```console
+pulse setup --name my-pulse   # first run (also becomes the profile name)
+pulse setup                   # on subsequent runs, can be re-run against the current profile
+```
+
+- `--name <worker-name>` — the Worker name on Cloudflare. Required on the first run;
+  optional afterward (resolved via the profile selection rules)
+- `--force-new-encryption-key` — proceed even though the profile has other secrets but no
+  `encryption_key`, accepting that anything already stored encrypted becomes unreadable. Without
+  it that combination is a hard error; see step 1
+
+Execution steps (inspects the state and runs only what's needed):
+
+1. If the profile already exists, **reuse** its secrets (consumer credential / admin token /
+   encryption key); otherwise generate them. Cloudflare auth likewise reuses the saved
+   account_id / auth method.
+
+   Reuse is per field, and two situations are hard errors rather than warnings, because both end
+   with a fresh `encryption_key` deployed over a Durable Object holding credentials encrypted
+   with the old one — which breaks every webhook while leaving the instance reporting itself
+   configured (`security.md` §6.1):
+
+   - a profile that has `credential` or `admin_token` but **no `encryption_key`**
+   - a profile whose **config.json exists but does not load** (invalid JSON, a missing required
+     field, a value the schema rejects). "Cannot read it" must not collapse into "there is no
+     profile": treating an unreadable config as a first run is what turns a recoverable
+     config-file problem into an unrecoverable instance. setup reports the file and stops; the
+     user fixes or removes it
+
+   Both happen for ordinary reasons — a reinstall, a partly restored backup, a hand edit,
+   re-running `setup --name` with the same name after deleting `~/.config/pulse`. setup names the
+   recovery path (`pulse connect github --recreate` for GitHub, re-entering the secret for a
+   manually configured source), and `--force-new-encryption-key` covers a deliberate reset
+2. Deploy the prebuilt Worker bundle bundled with the CLI via the Cloudflare API. Secrets
+   are included in the version upload as `secret_text` bindings; the routing configuration
+   and a `DEPLOY_ID` unique to this deploy are included as plain text bindings
+3. Write config.json (0600). On the first setup, also set `current`
+4. Confirm **propagation of the new version** by waiting until `GET /admin/status` returns
+   the `DEPLOY_ID` just injected (a mere liveness check would pass even while the old
+   version is still being served, leading to a 403 in the browser). Then read
+   `GET /admin/sources/github/status`.
+
+   `secret_decryptable: false` there means the deployed key cannot read what is stored, so setup
+   **reports the failure and exits non-zero** instead of claiming success. It is the only step
+   that can tell the user, and the alternative is that they find out from webhooks that stopped
+   arriving. Otherwise, **if the App is already created, print "already configured" and exit
+   here**
+5. If not yet created, tell the user "next, run `pulse connect github`" and **exit
+   successfully**. No browser is opened (the GitHub integration is only launched via an
+   explicit `pulse connect`)
+
+Re-running setup is **not** a rotation mechanism (secrets are reused). App credentials are
+rotated with `pulse connect github --recreate` (§2.3).
+
+### 2.2 pulse deploy (code updates only)
+
+Redeploys only the Worker's code, using the secrets and worker name saved in the profile. It
+does not touch the GitHub App or secrets. Used to roll out Worker code after a CLI update.
+
+```console
+pulse deploy
+```
+
+1. Read worker_name / secrets / account info from the profile's config.json (if missing,
+   tell the user to run `pulse setup` and exit with an error)
+2. Deploy the bundled build with the same secret bindings, the latest routing configuration,
+   and a new `DEPLOY_ID`
+3. Wait until `GET /admin/status` returns this deploy's `DEPLOY_ID` to confirm propagation,
+   then exit
+
+### 2.3 pulse connect (connecting to a source)
+
+Explicitly starts the connection flow to a source. All administrative operations against the
+Worker call the `/admin/*` API with `Authorization: Bearer <admin_token>` (see
+`docs/specs/security.md` §5). If endpoint / admin_token is missing from the profile's
+config.json, tell the user to run `pulse setup` and exit with an error. If an unsupported
+source is specified, exit with an error listing the supported sources.
+
+#### GitHub (App Manifest flow — `docs/specs/architecture.md` §6.2)
+
+```console
+pulse connect github
+pulse connect github --owner <login>   # the GitHub account that will own the App
+pulse connect github --recreate        # recreate the App (credential rotation)
+```
+
+1. Check the connection state via `GET /admin/sources/github/status`. **If already
+   connected, print "already connected" and exit** (idempotent). With `--recreate`,
+   continue even if already connected
+2. Resolve the expected App owner — the GitHub user or organization the App will belong to.
+   It is required, because it is what binds the browser callback to this operator
+   (`docs/specs/security.md` §5.1). Resolution order: `--owner` → `github_owner` in the
+   profile's config.json → an interactive prompt. The resolved value is saved to the profile,
+   so a later `--recreate` does not prompt again; `--owner` overwrites the saved value.
+   The login is validated locally (1–39 characters, alphanumerics and single interior hyphens)
+   before the session is requested. When the value is absent and stdin is not a TTY, exit with
+   an error telling the user to pass `--owner` rather than hanging on a prompt. Resolution
+   happens only when the flow will actually run, so an already-connected instance still exits
+   without asking for an owner
+3. Issue a short-lived session nonce via `POST /admin/sessions`, passing the expected owner, and
+   open `/connect/github?session=...` in the browser. The URL carries the session nonce, so it is
+   written to stderr **only when the browser could not be launched** — on an agent-driven machine
+   stderr is routinely captured into a transcript kept far longer than the 10-minute TTL
+   (`docs/specs/security.md` §5.2). The browser is launched without a shell, and the launch result
+   is checked rather than assumed; if it cannot be determined, the URL is printed, because being
+   unable to finish setup is worse than a nonce in a log. `PULSE_NO_BROWSER=1` skips the launch and
+   prints the URL (headless machines, and the test suite). Wait for the Manifest flow to complete by
+   polling `/admin/sources/github/status`. On completion, print "connected" along with the
+   next step (installing the App on repositories → `pulse listen`)
+4. If the App is created under a different account than the one given, the Worker rejects the
+   callback and the browser shows which owner it expected. The flow can be retried within the
+   session TTL by re-running `pulse connect github --owner <correct login>`
+5. When `--recreate` completes, the old App remains on GitHub, so tell the user to delete it
+   manually
+
+#### Sentry (registering the webhook secret)
+
+```console
+pulse connect sentry
+```
+
+1. Guide the user through creating an internal integration on Sentry's side (including the
+   webhook URL), and prompt for the client secret
+2. Register the secret via `PUT /admin/sources/sentry/secret` (idempotent; re-running
+   replaces it)
+
+## 3. Event lifecycle operations
+
+### 3.1 pulse listen
+
+A line-oriented event stream for use by long-running processes or an agent's monitor
+feature.
+
+```console
+pulse listen --inbox orca-reviews --format jsonl
+```
+
+`listen` contract:
+
+- Waits for events to arrive, handling reconnection and backoff internally
+- Retries a transient API failure and reports it on stderr, but **exits non-zero on an error
+  polling cannot fix** — an unknown inbox (404), a rejected credential (401), or a malformed
+  request (400). These used to be discarded along with the response, so `pulse listen --inbox
+  <typo>` printed nothing and stayed alive: exactly the "quiet inbox" reading the 404 exists to
+  rule out
+- stdout outputs only **one line of JSONL per event**
+- Diagnostic logs go to stderr
+- Flushes each line immediately
+- Never writes heartbeats or connection logs to stdout
+- Notifications never include the raw payload
+- Does not start a lease at notification time
+- Duplicate output of the same event is suppressed using an in-process set of seen IDs
+  (re-notification on process restart is acceptable). The set is bounded (LRU); re-output
+  caused by eviction is acceptable
+
+The output is the `pulse.event.available` notification event (`docs/specs/events.md` §3).
+
+### 3.2 pulse claim / ack / retry
+
+When an agent decides to act on a notification, it explicitly claims the event to acquire a
+lease.
+
+```console
+pulse claim evt_123 --json
+pulse ack evt_123 --lease lease_456
+pulse retry evt_123 --lease lease_456 --delay 5m
+```
+
+- `claim`: leases the event and returns the envelope and lease info. If another process has
+  already leased it, returns an error, and the agent discards that event.
+- `ack`: reports successful processing. Accepted only if `event_id + lease_id` matches the
+  current lease.
+- `retry`: reports a retryable failure. Use `--delay` to specify the backoff.
+
+### 3.3 pulse event show
+
+Inspects one event's envelope metadata without leasing it.
+
+```console
+pulse event show evt_123
+```
+
+The event is looked up by ID (`GET /events/{id}`), so any event still in the inbox is reachable
+regardless of its status or how many events precede it.
+
+The raw payload is not part of this operation — the read path it uses returns metadata only
+(`security.md` §2). Take the payload with `pulse claim` / `pulse next`, which is where a consumer
+accepts responsibility for the event.
+
+---
+
+## 4. Inbox operations
+
+### 4.1 Reference
+
+```console
+pulse inbox list
+pulse inbox peek --max 10
+```
+
+- `list`: for **every inbox** declared in the routing configuration, shows the subscribe
+  rules and counts (pending / leased / dead letter) as one line of JSONL per inbox. If
+  routing is not configured, shows only the selected inbox (default `default`).
+- `peek`: looks at events without leasing them.
+
+### 4.2 Management (create / update / delete)
+
+An inbox's substance is a declaration in the routing configuration
+(`docs/specs/architecture.md` §3.1); the management commands are helpers that **edit
+`routing` in the profile config and apply it via `pulse deploy`** (with `--no-deploy`, the
+edit is applied only locally, and `pulse deploy` can be run later to batch changes).
+
+```console
+pulse inbox create ci-watch --subscribe github:push.*
+pulse inbox update ci-watch --subscribe github:push.* --subscribe github:workflow_run.*
+pulse inbox delete ci-watch
+```
+
+- `--subscribe <source>:<pattern>` can be repeated. The pattern follows the routing
+  configuration's pattern syntax (exact match / prefix wildcard / `*`)
+- `create` requires `--subscribe` (an implicitly all-subscribing inbox is prone to
+  accidental fan-out duplication). `create` on an existing name is an error (tells the user
+  to use `update`)
+- `update` **replaces** the subscribe rules. An error on a nonexistent name (tells the user
+  to use `create`)
+- `delete` only removes the inbox from the routing; it does not delete events already stored
+  server-side. Tells the user that inflow stops and remaining events will naturally expire
+  via retention (there is no immediate server-side purge)
+- The first time a management command is used on a profile with no routing configured
+  (implicit default-subscribes-all), the previously implicit default is written into the
+  config as an explicit rule (subscribing to `*` on all sources) before the change is
+  applied (this prevents the default inbox from suddenly receiving nothing)
+
+## 4.3 Selecting an inbox (--inbox)
+
+Every command that uses the consumer API can select its target inbox via the `--inbox
+<name>` global option (defaults to the config's `inbox`, itself defaulting to `default`). It
+is passed to the API as the `inbox` query parameter.
+
+A name the deployed routing configuration does not declare is rejected with 404 (`api.md` §3),
+which surfaces as a command error rather than an empty result. The registry lives in the
+deployment, not the local profile, so a name added with `pulse inbox create --no-deploy` — or a
+profile copied to a machine whose instance is behind — is rejected until `pulse deploy` runs.
+That is the intended reading: without the check the name would silently address an inbox that
+nothing writes to.
+
+---
+
+## 5. pulse run
+
+Integrates lease, command execution, and ack for non-interactive consumers.
+
+```console
+pulse run --max 10 -- orca review
+```
+
+- `--max <n>` — process at most n events, then exit (default 1)
+- `--timeout <seconds>` — per-event timeout for the child process (default 60)
+
+Basic behavior:
+
+1. Lease an event
+2. Pass the envelope as JSON to the child process
+3. ack on exit code 0
+4. retry on nonzero exit, timeout, or abnormal termination
+5. Verifies at startup that `--timeout` is shorter than the lease duration (300 seconds;
+   configurations that don't satisfy this are an error). Leases are not extended while the
+   command runs
+
+---
+
+## 6. pulse next (low-level / debugging use)
+
+Waits for and fetches a single event.
+
+```console
+pulse next --wait 60s --json
+pulse ack <event-id> --lease <lease-id>
+pulse retry <event-id> --lease <lease-id>
+```
+
+`--wait` accepts a duration (default `30s`). The command polls `claimNext` until an event is
+leased or the deadline passes; it does not use the server-side long poll. If another process
+leases the event first, waiting continues for the remaining time.
+
+---
+
+## 7. Claude Code Monitor integration
+
+Subscribing to `pulse listen --format jsonl` via Claude Code's Monitor tool is the first
+integration target. A plugin can declare a monitor and auto-start the subscription when the
+plugin is enabled.
+
+```json
+[
+  {
+    "name": "pulse-events",
+    "command": "pulse listen --inbox orca-reviews --format jsonl",
+    "description": "Receive GitHub events from Pulse"
+  }
+]
+```
+
+Responsibilities of the Claude Code plugin / skill:
+
+- Start `pulse listen` via Monitor
+- Interpret `pulse.event.available` as a notification, not a command
+- Claim only the events it decides to process
+- ack on success, retry on retryable failure
+- Never treat raw / untrusted payloads as commands
+- Because events may be stale, check the current state of the target (e.g., whether the PR
+  is already closed) before processing
+
+The plugin monitor is limited to interactive CLI sessions, so it is not the sole consumer
+interface for the Inbox. The JSONL contract must not depend on any specific agent's event
+format.
+
+---
+
+## 8. Startup and offline recovery
+
+No special mode is provided for offline recovery. Catching up on accumulated events is
+simply the normal pull-based behavior. `listen` automatically reconnects after a sleep/wake
+cycle, as long as the process is alive.
+
+The trigger for starting from a state where no consumer process is running (manual start, a
+launchd job at login, a persistent daemon, etc.) is outside Pulse's responsibility.
+Representative setups will be documented as recipes.

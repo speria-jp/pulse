@@ -1,0 +1,67 @@
+# worker: inbox-store
+
+Scope: the `InboxStore` implementation inside the Inbox Durable Object. Layer: unit (direct DO instance).
+
+## enqueue / dedup
+
+- An enqueued event is stored as `pending`
+- Metadata + subject are stored in `events`, payload in `event_payloads` (same transaction)
+- Re-enqueuing the same `(source, source_event_id)` does not create a duplicate and returns the existing event's ID
+- The same `source_event_id` from a different source is stored as a separate event
+
+## listAvailable
+
+- Returns only events that are `pending` and `available_at <= now`
+- Returns events ordered by `received_at` ascending
+- Does not include `leased` / `completed` / dead letter events
+- Does not return more than the max count
+- Does not include payload in the returned content (subject-derived information only)
+
+## lease (claim / claimNext)
+
+- `claim(eventId)` transitions the event to `leased` and sets `lease_id` and `lease_expires_at`
+- The claim response includes the envelope (with payload) and lease information
+- `claim(eventId)` on an event that is not `pending` results in a conflict error
+- `claimNext` leases up to N `pending AND available_at <= now` events, oldest first
+- `attempts` is incremented on every lease grant (both claim and claimNext)
+- An event with `lease_expires_at <= now` is recovered; if `attempts < max_attempts` it returns to `pending` and can be acquired again with a new lease
+- During expired-lease recovery, an event with `attempts >= max_attempts` becomes `dead_lettered` (prevents infinite redelivery from a crash loop)
+- A recovered event is always issued a newly generated `lease_id` (never reuses the previous one)
+- An event whose `available_at` is in the future (during retry backoff) is not leased
+- Concurrent claim / claimNext calls never lease the same event twice
+
+## ack
+
+- An ack whose `lease_id` matches the current one transitions the event to `completed`
+- An ack whose `lease_id` does not match is rejected and leaves the state unchanged
+- An ack using the old `lease_id` on an event that was re-leased after expiry is rejected
+- An ack after the lease expired is rejected even when no other consumer has leased the event in
+  the meantime, and the event is left available again rather than `completed`
+- An ack after the lease expired on an event at `attempts >= max_attempts` is rejected and the
+  event becomes `dead_lettered`
+- An ack on a `completed` event is an error
+- An ack on a nonexistent event ID is an error
+
+## retry
+
+- retry returns the event to `pending` with `available_at = now + backoff` and clears the lease (`attempts` is not incremented further, since it was already incremented at claim time)
+- retry with a mismatched `lease_id` is rejected
+- retry after the lease expired is rejected, on the same terms as ack
+- retry on an event with `attempts >= max_attempts` results in `dead_lettered`, and it is excluded from listAvailable / claimNext
+
+## getEvent
+
+- Returns one event's metadata by ID, without the payload, leaving its state unchanged
+- Returns it regardless of status (`pending` / `leased` / `completed` / `dead_lettered`)
+- Returns null for an unknown ID
+- Finds an event that a `peek` window bounded below the inbox depth would miss
+
+## retention
+
+- A `pending` event past `retention_seconds` is deleted (both `events` and `event_payloads`)
+- A `leased` event is not eligible for retention deletion (evaluated only after the lease is resolved)
+- Retention deletion runs via the DO Alarm even with no incoming requests
+- The deletion count is observable (logs / counters)
+- An enqueue schedules the alarm when none is pending, and a later enqueue leaves the pending
+  alarm's scheduled time untouched (a steady arrival rate must not push deletion out forever)
+- After the alarm runs, an inbox with events remaining schedules the next pass

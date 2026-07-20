@@ -1,0 +1,76 @@
+import { z } from "zod";
+
+/**
+ * Routing (subscription) config schema (architecture.md §3.1).
+ *
+ * Each inbox declares subscribe rules; an event is copied to every inbox with
+ * a matching rule (fan-out) and dropped when no inbox matches. The local
+ * profile config is the source of truth; the CLI injects it into the worker
+ * as a plain text binding at deploy time.
+ */
+
+// exact ({entity}.{action}), prefix wildcard ({entity}.*), or match-all (*)
+const EVENT_TYPE_PATTERN = /^(\*|[a-z0-9_]+\.(\*|[a-z0-9_]+))$/;
+
+export const EventTypePatternSchema = z.string().regex(EVENT_TYPE_PATTERN);
+
+export const SubscribeRuleSchema = z.object({
+  source: z.string().min(1),
+  event_types: z.array(EventTypePatternSchema).min(1),
+});
+
+/**
+ * Inbox name constraint, shared by the routing config, the consumer API, and the
+ * CLI (architecture.md §4.1).
+ *
+ * One definition on purpose: the routing schema used to accept any non-empty
+ * string while the consumer API required this pattern, so a name accepted at
+ * deploy time could address a Durable Object that no consumer request could ever
+ * read from — events accumulated in an inbox nobody could reach.
+ */
+export const INBOX_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+export const INBOX_NAME_MAX_LENGTH = 64;
+
+export const InboxNameSchema = z.string().max(INBOX_NAME_MAX_LENGTH).regex(INBOX_NAME_PATTERN);
+
+export const RoutingConfigSchema = z.object({
+  inboxes: z.record(
+    InboxNameSchema,
+    z.object({
+      subscribe: z.array(SubscribeRuleSchema),
+    }),
+  ),
+});
+
+export type SubscribeRule = z.infer<typeof SubscribeRuleSchema>;
+export type RoutingConfig = z.infer<typeof RoutingConfigSchema>;
+
+/** Matches an event_type against a subscribe pattern (exact / prefix / *) */
+export const matchesEventType = (pattern: string, eventType: string): boolean => {
+  if (pattern === "*") return true;
+  if (pattern.endsWith(".*")) {
+    return eventType.startsWith(pattern.slice(0, -1));
+  }
+  return pattern === eventType;
+};
+
+/**
+ * Returns the inbox names an event should be copied to. An empty array means
+ * the event matches no inbox and must be dropped (observably).
+ */
+export const selectInboxes = (
+  config: RoutingConfig,
+  source: string,
+  eventType: string,
+): string[] => {
+  const names: string[] = [];
+  for (const [name, inbox] of Object.entries(config.inboxes)) {
+    const matched = inbox.subscribe.some(
+      (rule) =>
+        rule.source === source &&
+        rule.event_types.some((pattern) => matchesEventType(pattern, eventType)),
+    );
+    if (matched) names.push(name);
+  }
+  return names;
+};

@@ -1,0 +1,50 @@
+{
+  "name": "@pulse-sh/cli",
+  "version": "0.1.1",
+  "description": "Durable Event Inbox for local AI agents — receive, store, and process SaaS webhooks offline",
+  "keywords": [
+    "ai-agent",
+    "cli",
+    "cloudflare",
+    "event",
+    "inbox",
+    "webhook"
+  ],
+  "homepage": "https://github.com/speria-jp/pulse",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/speria-jp/pulse",
+    "directory": "packages/cli"
+  },
+  "bin": {
+    "pulse": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "assets",
+    "README.md"
+  ],
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs && pnpm run build:worker",
+    "build:cli": "node build.mjs",
+    "build:worker": "pnpm --filter @pulse/worker build && mkdir -p assets && cp ../worker/dist/worker.js assets/worker.js",
+    "prepublishOnly": "pnpm run build && cp ../../README.md .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@clack/prompts": "catalog:",
+    "@pulse/shared": "workspace:*",
+    "@types/node": "catalog:",
+    "esbuild": "^0.28.0",
+    "neverthrow": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "zod": "catalog:"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
