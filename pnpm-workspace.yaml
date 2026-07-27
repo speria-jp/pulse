@@ -7,13 +7,17 @@ allowBuilds:
   sharp: false
   workerd: true
 
-# Wait 24 hours after a version is published before installing it, so a compromised
+# Wait 7 days after a version is published before installing it, so a compromised
 # release has time to be found and pulled. `trustLockfile` is left at its default
 # (false), which means the check also re-applies to every lockfile entry on install:
 # a pull request that bumps a dependency to a freshly published version cannot go
 # green until that version has aged. The cost is that our own dependency bumps also
-# wait a day — that is the same mechanism, not a side effect to work around.
-minimumReleaseAge: 1440
+# wait 7 days — that is the same mechanism, not a side effect to work around.
+minimumReleaseAge: 7d
+
+# Reject a package version whose provenance is weaker than versions previously
+# installed for that package.
+trustPolicy: no-downgrade
 
 # Dependency versions are managed centrally here; each package refers to them with `catalog:`
 catalog:
