@@ -4,6 +4,7 @@ packages:
 
 allowBuilds:
   esbuild: true
+  lefthook: true
   sharp: false
   workerd: true
 
@@ -13,7 +14,7 @@ allowBuilds:
 # a pull request that bumps a dependency to a freshly published version cannot go
 # green until that version has aged. The cost is that our own dependency bumps also
 # wait 7 days — that is the same mechanism, not a side effect to work around.
-minimumReleaseAge: 7d
+minimumReleaseAge: 10080
 
 # Reject a package version whose provenance is weaker than versions previously
 # installed for that package.
@@ -21,6 +22,9 @@ trustPolicy: no-downgrade
 
 # Dependency versions are managed centrally here; each package refers to them with `catalog:`
 catalog:
+  "@commitlint/cli": "21.2.1"
+  "@commitlint/config-conventional": "21.2.0"
+  lefthook: "2.1.10"
   typescript: "7.0.2"
   oxlint: "1.74.0"
   oxfmt: "0.59.0"
