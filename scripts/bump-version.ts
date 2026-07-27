@@ -42,7 +42,7 @@ const bumpVersion = (current: string, type: ReleaseType): string => {
 const isValidVersion = (s: string) => /^\d+\.\d+\.\d+$/.test(s);
 
 const target = process.argv[2];
-if (!target) fail("Usage: npx tsx scripts/bump-version.ts <patch|minor|major|x.y.z>");
+if (!target) fail("Usage: pnpm run bump-version <patch|minor|major|x.y.z>");
 
 const pkg = JSON.parse(readFileSync(packagePath, "utf-8"));
 const current: string = pkg.version;

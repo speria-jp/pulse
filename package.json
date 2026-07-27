@@ -8,6 +8,7 @@
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "build": "pnpm --filter @pulse/worker build && pnpm --filter @pulse-sh/cli build",
+    "bump-version": "node scripts/bump-version.ts",
     "test": "pnpm -r test"
   },
   "devDependencies": {

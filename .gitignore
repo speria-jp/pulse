@@ -4,15 +4,15 @@ dist/
 .wrangler/
 coverage/
 
-# CLI に同梱する生成物（ソースからビルドで再生成する）
+# Generated artifacts bundled with the CLI (rebuilt from source)
 packages/cli/assets/worker.js
 packages/cli/README.md
 
-# ローカル作業用
+# Local development
 docs/private/
 CLAUDE.local.md
 
-# ローカル設定・秘密
+# Local configuration and secrets
 .dev.vars
 .env
 .env.*
