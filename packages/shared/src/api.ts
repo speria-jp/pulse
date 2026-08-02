@@ -93,13 +93,27 @@ export const GithubOwnerSchema = z
   );
 
 /**
+ * Which kind of account a GitHub login names. The Manifest flow has a separate
+ * App-creation endpoint per kind (api.md §5), and nothing in the login itself
+ * says which one applies.
+ */
+export const GithubOwnerTypeSchema = z.enum(["user", "organization"]);
+
+export type GithubOwnerType = z.infer<typeof GithubOwnerTypeSchema>;
+
+/**
  * `POST /admin/sessions` body. `expected_owner` is the GitHub account the App is
  * expected to belong to; it is bound to the session and checked at the manifest
  * callback (security.md §5.1), so it is required.
+ *
+ * `owner_type` selects which creation endpoint the connect page submits to. It
+ * defaults to `user`, which is what a Worker that predates the field did, so an
+ * older CLI keeps working against a newer Worker.
  */
 export const AdminSessionRequestSchema = z
   .object({
     expected_owner: GithubOwnerSchema,
+    owner_type: GithubOwnerTypeSchema.default("user"),
   })
   .strict();
 

@@ -6,13 +6,14 @@
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   makeConfigDir,
   makeEmptyConfigDir,
   runCli,
   startMockServer,
   type MockRequest,
+  type MockResponse,
   type MockServer,
   type TestConfigDir,
 } from "../test/helpers.js";
@@ -38,10 +39,41 @@ const connectProfileConfig = (
   ...overrides,
 });
 
+/**
+ * Stands in for api.github.com, which `connect github` reads the owner's account
+ * kind from (`cli.md` §2.3). Shared by every test in this file so none of them
+ * reaches the real API; individual tests swap the handler via `setHandler`.
+ */
+let githubApi: MockServer;
+
+const githubUserHandler =
+  (type: "User" | "Organization") =>
+  (req: MockRequest): MockResponse => {
+    const login = req.path.replace(/^\/users\//, "");
+    if (!req.path.startsWith("/users/")) {
+      return { status: 404, body: { message: `unexpected request: ${req.path}` } };
+    }
+    return { body: { login, type } };
+  };
+
+beforeAll(async () => {
+  githubApi = await startMockServer(githubUserHandler("User"));
+});
+
+afterAll(async () => {
+  await githubApi.close();
+});
+
+beforeEach(() => {
+  githubApi.setHandler(githubUserHandler("User"));
+  githubApi.requests.length = 0;
+});
+
 const connectEnv = (configDir: string): Record<string, string> => ({
   PULSE_CONFIG_DIR: configDir,
   PULSE_NO_BROWSER: "1",
   PULSE_POLL_INTERVAL_MS: "25",
+  PULSE_GITHUB_API: githubApi.url,
 });
 
 const bearer = (req: MockRequest): string | undefined => req.headers.authorization;
@@ -272,7 +304,7 @@ describe("pulse connect github — expected App owner", () => {
     });
 
     expect(result.code).toBe(0);
-    expect(sessionBodies()).toEqual([{ expected_owner: OWNER }]);
+    expect(sessionBodies()).toEqual([{ expected_owner: OWNER, owner_type: "user" }]);
   });
 
   it("prefers --owner over the saved value and persists it to the profile", async () => {
@@ -283,7 +315,7 @@ describe("pulse connect github — expected App owner", () => {
     });
 
     expect(result.code).toBe(0);
-    expect(sessionBodies()).toEqual([{ expected_owner: "speria-jp" }]);
+    expect(sessionBodies()).toEqual([{ expected_owner: "speria-jp", owner_type: "user" }]);
     expect((await readProfile(config.configDir))["github_owner"]).toBe("speria-jp");
   });
 
@@ -314,6 +346,76 @@ describe("pulse connect github — expected App owner", () => {
     expect(result.stderr).toContain("--owner");
     expect(sessionBodies()).toEqual([]);
   });
+
+  // --- account kind (cli.md §2.3 step 3) ---
+  //
+  // GitHub's Manifest flow creates the App under the signed-in personal account
+  // unless the browser is sent to the organization's own endpoint, so the session
+  // has to say which kind of account the owner is.
+
+  it("looks the owner up on GitHub and sends organization for an org owner", async () => {
+    githubApi.setHandler(githubUserHandler("Organization"));
+    config = await makeConfigDir("pulse-connect", connectProfileConfig(server.url));
+
+    const result = await runCli(["connect", "github", "--recreate", "--owner", "speria-jp"], {
+      env: connectEnv(config.configDir),
+    });
+
+    expect(result.code).toBe(0);
+    expect(githubApi.requests.map((r) => r.path)).toEqual(["/users/speria-jp"]);
+    expect(sessionBodies()).toEqual([{ expected_owner: "speria-jp", owner_type: "organization" }]);
+  });
+
+  it("takes --owner-type without looking the owner up at all", async () => {
+    config = await makeConfigDir("pulse-connect", connectProfileConfig(server.url));
+
+    const result = await runCli(
+      ["connect", "github", "--recreate", "--owner", "speria-jp", "--owner-type", "organization"],
+      { env: connectEnv(config.configDir) },
+    );
+
+    expect(result.code).toBe(0);
+    expect(githubApi.requests).toEqual([]);
+    expect(sessionBodies()).toEqual([{ expected_owner: "speria-jp", owner_type: "organization" }]);
+  });
+
+  it("exits non-zero on an unknown --owner-type without issuing a session", async () => {
+    config = await makeConfigDir("pulse-connect", connectProfileConfig(server.url));
+
+    const result = await runCli(["connect", "github", "--recreate", "--owner-type", "org"], {
+      env: connectEnv(config.configDir),
+    });
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("--owner-type");
+    expect(sessionBodies()).toEqual([]);
+  });
+
+  it("exits non-zero naming the login when GitHub does not know it", async () => {
+    githubApi.setHandler(() => ({ status: 404, body: { message: "Not Found" } }));
+    config = await makeConfigDir("pulse-connect", connectProfileConfig(server.url));
+
+    const result = await runCli(["connect", "github", "--recreate", "--owner", "no-such-org"], {
+      env: connectEnv(config.configDir),
+    });
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("no-such-org");
+    expect(sessionBodies()).toEqual([]);
+  });
+
+  it("exits non-zero naming --owner-type when the lookup fails, rather than assuming a user", async () => {
+    githubApi.setHandler(() => ({ status: 403, body: { message: "API rate limit exceeded" } }));
+    config = await makeConfigDir("pulse-connect", connectProfileConfig(server.url));
+
+    const result = await runCli(["connect", "github", "--recreate", "--owner", "speria-jp"], {
+      env: connectEnv(config.configDir),
+    });
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("--owner-type");
+    expect(sessionBodies()).toEqual([]);
+  });
 });
 
 // --- session URL handling (security.md §5.2) ---
@@ -323,6 +425,7 @@ const browserEnv = (configDir: string, browserBin: string): Record<string, strin
   PULSE_CONFIG_DIR: configDir,
   PULSE_POLL_INTERVAL_MS: "25",
   PULSE_BROWSER_BIN: browserBin,
+  PULSE_GITHUB_API: githubApi.url,
 });
 
 describe("pulse connect github — session URL in stderr", () => {

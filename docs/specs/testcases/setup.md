@@ -36,6 +36,8 @@ Setup is CLI-driven (`pulse setup`); see [cli.md](cli.md) for the CLI-side tests
 - A malformed `expected_owner` (leading or trailing hyphen, consecutive hyphens, over 39
   characters, disallowed characters) returns 400
 - The `expected_owner` is stored with the session and is not included in the response
+- An `owner_type` of `user` / `organization` is stored with the session; omitting it stores `user`
+- An `owner_type` outside those two values returns 400 and issues no session
 
 ## GET /admin/status
 
@@ -90,6 +92,16 @@ Setup is CLI-driven (`pulse setup`); see [cli.md](cli.md) for the CLI-side tests
   Host; without the binding they fall back to the request origin (`security.md` §5.3)
 - The manifest JSON is HTML-escaped when embedded in the form attribute
 
+### Where the manifest is posted (`api.md` §5)
+
+- A session with `owner_type: "organization"` posts to
+  `https://github.com/organizations/{expected_owner}/settings/apps/new`, not the personal endpoint
+- A session with `owner_type: "user"` posts to `https://github.com/settings/apps/new`
+- A session stored without an `owner_type` posts to the personal endpoint (the pre-field behavior)
+- Either form target carries the session as its `state` query parameter
+- The page names the expected owner, so the operator can see which account the App will belong to
+  before submitting
+
 ## GET /connect/github/callback (code exchange)
 
 - Only a callback whose `state` parameter matches the session is processed
@@ -124,3 +136,7 @@ Setup is CLI-driven (`pulse setup`); see [cli.md](cli.md) for the CLI-side tests
 - Verifying an expired session deletes the stored record rather than leaving it at rest
 - A `code` that is not `[A-Za-z0-9_-]{1,256}` returns 400 without calling the GitHub API
 - A code-exchange failure does not put the upstream response body in the page
+- The real code-exchange request is one the Workers runtime accepts. Every other test injects a
+  fake client, so the production one is otherwise never constructed — and a redirect mode the
+  Fetch standard defines but workerd rejects made every exchange fail with a thrown request
+- A redirect from `api.github.com` is a failed exchange rather than something to follow

@@ -39,6 +39,7 @@ export type {
   ListAvailableRequest,
   PeekRequest,
   AdminSessionRequest,
+  GithubOwnerType,
 } from "./api.js";
 export {
   ApiErrorResponseSchema,
@@ -49,6 +50,7 @@ export {
   PeekRequestSchema,
   AdminSessionRequestSchema,
   GithubOwnerSchema,
+  GithubOwnerTypeSchema,
   GITHUB_OWNER_PATTERN,
   MAX_BATCH,
   MAX_LEASE_DURATION_SECONDS,

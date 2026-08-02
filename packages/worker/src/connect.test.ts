@@ -11,7 +11,7 @@ import { env as testEnv, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { createAdminRouter } from "./admin.js";
-import { createConnectRouter } from "./connect.js";
+import { createConnectRouter, MANIFEST_CONVERSION_INIT } from "./connect.js";
 import { createIngressRouter } from "./ingress.js";
 import { decrypt } from "./crypto.js";
 import type { InboxDO } from "./inbox-do.js";
@@ -79,19 +79,27 @@ const issueSession = async (
   app: Hono<{ Bindings: Env }>,
   env: Env,
   expectedOwner: string = MOCK_OWNER,
+  ownerType?: "user" | "organization",
 ): Promise<string> => {
   const res = await app.request(
     "/admin/sessions",
     {
       method: "POST",
       headers: { ...authHeader(), "Content-Type": "application/json" },
-      body: JSON.stringify({ expected_owner: expectedOwner }),
+      body: JSON.stringify({
+        expected_owner: expectedOwner,
+        ...(ownerType ? { owner_type: ownerType } : {}),
+      }),
     },
     env,
   );
   const body = (await res.json()) as { session: string };
   return body.session;
 };
+
+/** The `action` of the entry page's manifest form. */
+const formAction = (html: string): string | undefined =>
+  /<form[^>]*\saction="([^"]*)"/.exec(html)?.[1];
 
 const getGithubStatus = async (
   app: Hono<{ Bindings: Env }>,
@@ -258,6 +266,68 @@ describe("GET /connect/github", () => {
     expect(firstRes.status).toBe(403);
     const secondRes = await app.request(`/connect/github?session=${second}`, {}, env);
     expect(secondRes.status).toBe(200);
+  });
+});
+
+// --- Where the manifest is posted (api.md §5) ---
+//
+// https://github.com/settings/apps/new always creates the App under the signed-in
+// personal account, so an organization owner has to be routed to the org's own
+// creation endpoint or the callback rejects an App created in the wrong place.
+describe("GET /connect/github — manifest form target", () => {
+  const ORG = "speria-jp";
+
+  it("posts to the organization endpoint for an organization owner", async () => {
+    const app = makeApp({});
+    const env = makeEnv();
+    const session = await issueSession(app, env, ORG, "organization");
+
+    const res = await app.request(`/connect/github?session=${session}`, {}, env);
+    const action = formAction(await res.text());
+
+    expect(action).toBe(
+      `https://github.com/organizations/${ORG}/settings/apps/new?state=${session}`,
+    );
+  });
+
+  it("posts to the personal endpoint for a user owner", async () => {
+    const app = makeApp({});
+    const env = makeEnv();
+    const session = await issueSession(app, env, MOCK_OWNER, "user");
+
+    const res = await app.request(`/connect/github?session=${session}`, {}, env);
+    const action = formAction(await res.text());
+
+    expect(action).toBe(`https://github.com/settings/apps/new?state=${session}`);
+    expect(action).not.toContain("/organizations/");
+  });
+
+  it("posts to the personal endpoint for a session stored without an owner_type", async () => {
+    const app = makeApp({});
+    const env = makeEnv();
+    const session = await issueSession(app, env, MOCK_OWNER);
+
+    // A session issued before the field existed
+    await runInDurableObject(controlStub(), async (_i, state) => {
+      const record = await state.storage.get<Record<string, unknown>>("admin_session");
+      const { owner_type: _dropped, ...rest } = record ?? {};
+      await state.storage.put("admin_session", rest);
+    });
+
+    const res = await app.request(`/connect/github?session=${session}`, {}, env);
+    expect(res.status).toBe(200);
+    expect(formAction(await res.text())).toBe(
+      `https://github.com/settings/apps/new?state=${session}`,
+    );
+  });
+
+  it("names the expected owner on the page so the operator can see the target account", async () => {
+    const app = makeApp({});
+    const env = makeEnv();
+    const session = await issueSession(app, env, ORG, "organization");
+
+    const res = await app.request(`/connect/github?session=${session}`, {}, env);
+    expect(await res.text()).toContain(ORG);
   });
 });
 
@@ -699,5 +769,32 @@ describe("connect session lifecycle and code handling", () => {
     expect(body).not.toContain("<script>");
     expect(body).not.toContain("alert(document.domain)");
     expect(body).toContain("422");
+  });
+});
+
+// --- The production GitHub client ---
+//
+// Every test above injects `githubClient`, so nothing else in this file ever
+// constructs the real code-exchange request. `redirect: "error"` — defined by the
+// Fetch standard, rejected by workerd — reached a deployment that way, and threw
+// before a byte left the Worker, so every exchange failed with "HTTP 0".
+describe("code-exchange request", () => {
+  it("is one the Workers runtime accepts", () => {
+    expect(
+      () =>
+        new Request(
+          "https://api.github.com/app-manifests/abc/conversions",
+          MANIFEST_CONVERSION_INIT,
+        ),
+    ).not.toThrow();
+  });
+
+  it("does not follow a redirect out of api.github.com", () => {
+    // "manual" hands the 3xx back as a response, which the client reports as a
+    // failed exchange; "follow" would chase it to whatever host it names.
+    expect(MANIFEST_CONVERSION_INIT.redirect).toBe("manual");
+    expect(new Request("https://api.github.com/x", MANIFEST_CONVERSION_INIT).redirect).toBe(
+      "manual",
+    );
   });
 });

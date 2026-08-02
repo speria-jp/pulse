@@ -57,6 +57,13 @@ This opens a browser and walks through GitHub's App Manifest flow. You approve, 
 the App, and its webhook secret is stored encrypted inside your Worker — it is never written to
 your machine. Afterwards, install the App on the repositories you want events from.
 
+To watch an organization's repositories, the App has to belong to that organization — pass it
+with `--owner`, and the browser is sent to the organization's own App-creation page:
+
+```bash
+pulse connect github --owner my-org
+```
+
 For Sentry, `pulse connect sentry` prints the webhook URL to paste into an Internal Integration
 and asks for the Client Secret in return.
 

@@ -224,8 +224,9 @@ source is specified, exit with an error listing the supported sources.
 
 ```console
 pulse connect github
-pulse connect github --owner <login>   # the GitHub account that will own the App
-pulse connect github --recreate        # recreate the App (credential rotation)
+pulse connect github --owner <login>              # the GitHub account that will own the App
+pulse connect github --owner-type organization    # skip account-kind detection
+pulse connect github --recreate                   # recreate the App (credential rotation)
 ```
 
 1. Check the connection state via `GET /admin/sources/github/status`. **If already
@@ -241,8 +242,18 @@ pulse connect github --recreate        # recreate the App (credential rotation)
    an error telling the user to pass `--owner` rather than hanging on a prompt. Resolution
    happens only when the flow will actually run, so an already-connected instance still exits
    without asking for an owner
-3. Issue a short-lived session nonce via `POST /admin/sessions`, passing the expected owner, and
-   open `/connect/github?session=...` in the browser. The URL carries the session nonce, so it is
+3. Resolve whether that login is a user or an organization, because GitHub's Manifest flow creates
+   the App under the signed-in personal account unless the browser is sent to the organization's
+   own creation endpoint (`docs/specs/api.md` §5). `--owner-type user|organization` states it
+   outright; otherwise the CLI reads it from `GET https://api.github.com/users/<login>` (`type`),
+   unauthenticated, from the operator's own machine rather than from the Worker — the Worker's
+   egress is a shared address whose unauthenticated quota is not the operator's to spend, and a
+   throttled lookup there would silently produce the personal-account page again. A login GitHub
+   does not know is an error naming the login, which catches a typo before the browser round trip;
+   any other failure is also an error, and it names `--owner-type` as the way past it. `PULSE_GITHUB_API`
+   overrides the API base (the test suite)
+4. Issue a short-lived session nonce via `POST /admin/sessions`, passing the expected owner and its
+   type, and open `/connect/github?session=...` in the browser. The URL carries the session nonce, so it is
    written to stderr **only when the browser could not be launched** — on an agent-driven machine
    stderr is routinely captured into a transcript kept far longer than the 10-minute TTL
    (`docs/specs/security.md` §5.2). The browser is launched without a shell, and the launch result
@@ -251,10 +262,10 @@ pulse connect github --recreate        # recreate the App (credential rotation)
    prints the URL (headless machines, and the test suite). Wait for the Manifest flow to complete by
    polling `/admin/sources/github/status`. On completion, print "connected" along with the
    next step (installing the App on repositories → `pulse listen`)
-4. If the App is created under a different account than the one given, the Worker rejects the
+5. If the App is created under a different account than the one given, the Worker rejects the
    callback and the browser shows which owner it expected. The flow can be retried within the
    session TTL by re-running `pulse connect github --owner <correct login>`
-5. When `--recreate` completes, the old App remains on GitHub, so tell the user to delete it
+6. When `--recreate` completes, the old App remains on GitHub, so tell the user to delete it
    manually
 
 #### Sentry (registering the webhook secret)

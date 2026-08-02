@@ -14,6 +14,7 @@
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
 import { AdminSessionRequestSchema } from "@pulse/shared";
+import type { GithubOwnerType } from "@pulse/shared";
 import type { InboxDO } from "./inbox-do.js";
 import { encrypt, decrypt } from "./crypto.js";
 import { isRegisteredSource } from "./registry.js";
@@ -43,7 +44,12 @@ type AdminRouterOptions = {
 type ControlStub = DurableObjectStub<InboxDO> & {
   getGithubAppStatus: () => Promise<{ app_created: boolean; created_at: number | null }>;
   saveWebhookSecret: (source: string, encryptedSecret: string) => Promise<void>;
-  createAdminSession: (value: string, expiresAt: number, expectedOwner: string) => Promise<void>;
+  createAdminSession: (
+    value: string,
+    expiresAt: number,
+    expectedOwner: string,
+    ownerType: GithubOwnerType,
+  ) => Promise<void>;
   getEncryptedWebhookSecret: (source: string) => Promise<string | null>;
 };
 
@@ -108,7 +114,9 @@ export const createAdminRouter = (
       return c.json(
         {
           code: "invalid_request",
-          message: "expected_owner is required and must be a GitHub login",
+          message:
+            "expected_owner is required and must be a GitHub login; " +
+            "owner_type, if given, must be 'user' or 'organization'",
         },
         400,
       );
@@ -116,7 +124,12 @@ export const createAdminRouter = (
 
     const value = generateSession();
     const expiresAt = now() + SESSION_TTL_MS;
-    await controlStub(c.env).createAdminSession(value, expiresAt, parsed.data.expected_owner);
+    await controlStub(c.env).createAdminSession(
+      value,
+      expiresAt,
+      parsed.data.expected_owner,
+      parsed.data.owner_type,
+    );
     return c.json({ session: value, expires_at: new Date(expiresAt).toISOString() });
   });
 

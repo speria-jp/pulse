@@ -3,8 +3,10 @@
  * See docs/specs/cli.md §2.3.
  *
  * GitHub uses the App Manifest flow: a short-lived browser session is created
- * via /admin/sessions and only that session value is put in the URL. Sentry uses
- * manual Client Secret entry. All /admin/* calls are authenticated with
+ * via /admin/sessions and only that session value is put in the URL. The session
+ * carries the expected App owner and whether that login is a user or an
+ * organization, which is what sends the browser to the right creation page.
+ * Sentry uses manual Client Secret entry. All /admin/* calls are authenticated with
  * `Authorization: Bearer <admin_token>` (docs/specs/security.md §5); the token
  * is never put in a URL.
  *
@@ -12,7 +14,7 @@
  * unless `--recreate` is given for github (which rotates the App credential).
  */
 import { parseArgs } from "node:util";
-import { GithubOwnerSchema } from "@pulse/shared";
+import { GithubOwnerSchema, GithubOwnerTypeSchema, type GithubOwnerType } from "@pulse/shared";
 import { loadConfig, resolveProfile, saveConfig, type Config } from "../config.js";
 import { fetchGithubStatus, pollIntervalMs, type GithubConnectStatus } from "../cloudflare.js";
 import { SUPPORTED_SOURCES } from "../sources.js";
@@ -76,11 +78,12 @@ const createAdminSession = async (
   endpoint: string,
   adminToken: string,
   expectedOwner: string,
+  ownerType: GithubOwnerType,
 ): Promise<AdminSession> => {
   const res = await fetch(`${endpoint}/admin/sessions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ expected_owner: expectedOwner }),
+    body: JSON.stringify({ expected_owner: expectedOwner, owner_type: ownerType }),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
@@ -187,6 +190,72 @@ const resolveExpectedOwner = async (
   return owner;
 };
 
+const GITHUB_API = process.env["PULSE_GITHUB_API"] ?? "https://api.github.com";
+
+const OWNER_TYPE_HINT =
+  "  Pass it explicitly: `pulse connect github --owner-type user|organization`";
+
+/**
+ * Resolves whether `owner` is a user or an organization (cli.md §2.3), which is
+ * what decides where the connect page posts the manifest: GitHub's personal
+ * endpoint always creates the App under the signed-in account, so an org owner
+ * needs the org's own endpoint or the App is created in the wrong place.
+ *
+ * The lookup runs here rather than in the Worker on purpose. It is unauthenticated,
+ * and GitHub meters that per source address — the Worker's egress is a shared one
+ * whose quota is not this operator's to spend, and a throttled lookup there would
+ * silently fall back to the personal page, which is exactly the failure this
+ * resolves. A failure here is loud instead, with `--owner-type` as the way past it.
+ */
+const resolveOwnerType = async (
+  owner: string,
+  ownerTypeFlag: string | undefined,
+): Promise<GithubOwnerType> => {
+  if (ownerTypeFlag !== undefined) {
+    const parsed = GithubOwnerTypeSchema.safeParse(ownerTypeFlag.trim());
+    if (!parsed.success) {
+      throw new Error(
+        `invalid --owner-type: ${ownerTypeFlag}\n  Expected \`user\` or \`organization\`.`,
+      );
+    }
+    return parsed.data;
+  }
+
+  let res: Response;
+  try {
+    // try-ok: fetch is external I/O; a network error becomes an actionable message
+    res = await fetch(`${GITHUB_API}/users/${encodeURIComponent(owner)}`, {
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "pulse-cli" },
+    });
+  } catch (err) {
+    throw new Error(
+      `Failed to look up '${owner}' on GitHub: ${err instanceof Error ? err.message : String(err)}\n` +
+        OWNER_TYPE_HINT,
+      { cause: err },
+    );
+  }
+
+  if (res.status === 404) {
+    throw new Error(
+      `No such GitHub user or organization: ${owner}\n` +
+        "  Check the login and re-run with `pulse connect github --owner <login>`.",
+    );
+  }
+  if (!res.ok) {
+    throw new Error(
+      `GitHub returned HTTP ${res.status} looking up '${owner}'.\n` + OWNER_TYPE_HINT,
+    );
+  }
+
+  // try-ok: the response is another host's bytes; a non-JSON body is a message, not a crash
+  const body = (await res.json().catch(() => undefined)) as { type?: unknown } | undefined;
+  if (body?.type === "Organization") return "organization";
+  if (body?.type === "User") return "user";
+  throw new Error(
+    `GitHub did not say whether '${owner}' is a user or an organization.\n` + OWNER_TYPE_HINT,
+  );
+};
+
 type GithubConnectOptions = {
   endpoint: string;
   adminToken: string;
@@ -194,10 +263,11 @@ type GithubConnectOptions = {
   profileName: string;
   recreate: boolean;
   ownerFlag: string | undefined;
+  ownerTypeFlag: string | undefined;
 };
 
 const connectGitHub = async (options: GithubConnectOptions): Promise<void> => {
-  const { endpoint, adminToken, config, profileName, recreate, ownerFlag } = options;
+  const { endpoint, adminToken, config, profileName, recreate, ownerFlag, ownerTypeFlag } = options;
   const workerName = config.worker_name;
   process.stderr.write(`pulse connect: connecting '${workerName}' to github\n`);
 
@@ -219,8 +289,9 @@ const connectGitHub = async (options: GithubConnectOptions): Promise<void> => {
   }
 
   const expectedOwner = await resolveExpectedOwner(config, profileName, ownerFlag);
+  const ownerType = await resolveOwnerType(expectedOwner, ownerTypeFlag);
 
-  const session = await createAdminSession(endpoint, adminToken, expectedOwner);
+  const session = await createAdminSession(endpoint, adminToken, expectedOwner, ownerType);
   const connectUrl = `${endpoint}/connect/github?session=${encodeURIComponent(session.session)}`;
 
   const waiting =
@@ -320,6 +391,7 @@ export const connectCommand = async (args: string[]): Promise<void> => {
     options: {
       recreate: { type: "boolean", default: false },
       owner: { type: "string" },
+      "owner-type": { type: "string" },
     },
     allowPositionals: true,
     strict: false,
@@ -327,6 +399,7 @@ export const connectCommand = async (args: string[]): Promise<void> => {
   const source = positionals[0];
   const recreate = values.recreate === true;
   const ownerFlag = typeof values.owner === "string" ? values.owner : undefined;
+  const ownerTypeFlag = typeof values["owner-type"] === "string" ? values["owner-type"] : undefined;
 
   if (!source) {
     process.stderr.write(
@@ -357,7 +430,15 @@ export const connectCommand = async (args: string[]): Promise<void> => {
 
   switch (source) {
     case "github":
-      return connectGitHub({ endpoint, adminToken, config, profileName, recreate, ownerFlag });
+      return connectGitHub({
+        endpoint,
+        adminToken,
+        config,
+        profileName,
+        recreate,
+        ownerFlag,
+        ownerTypeFlag,
+      });
     case "sentry":
       return connectSentry(endpoint, adminToken, config.worker_name);
     default:

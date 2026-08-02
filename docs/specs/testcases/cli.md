@@ -81,6 +81,13 @@ The Worker (`/admin/*`) is mocked.
 - github: with `github_owner` already in the config and no `--owner`, uses the saved value and
   does not prompt
 - github: a malformed `--owner` exits non-zero before any request is sent
+- github: looks the owner up via `GET {PULSE_GITHUB_API}/users/<login>` and sends the resulting
+  `owner_type` (`user` / `organization`) in the `POST /admin/sessions` body (`api.md` §4)
+- github: `--owner-type organization` sends that type without looking the owner up at all
+- github: a `--owner-type` outside `user` / `organization` exits non-zero before any request is sent
+- github: a 404 from the lookup exits non-zero naming the login, and issues no session
+- github: a failed lookup (5xx, rate limit, unreachable) exits non-zero naming `--owner-type` as
+  the way past it, and issues no session — it does not fall back to `user`
 - github: with no `--owner`, no saved `github_owner`, and stdin not a TTY, exits non-zero telling
   the user to pass `--owner` (does not hang on a prompt and does not issue a session)
 - sentry: prompts for the client secret and registers it via `PUT /admin/sources/sentry/secret`
