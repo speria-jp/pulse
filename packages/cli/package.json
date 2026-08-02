@@ -1,6 +1,6 @@
 {
   "name": "@pulse-sh/cli",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Durable Event Inbox for local AI agents — receive, store, and process SaaS webhooks offline",
   "keywords": [
     "ai-agent",
