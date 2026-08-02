@@ -182,8 +182,16 @@ only one session may be valid at a time (reissuing invalidates the previous sess
 The GitHub login the App is expected to belong to is bound to the session and checked at the
 callback (`security.md` §5.1); it is required, so a session can never be issued without it.
 
-- body: `{ "expected_owner": string }` — a GitHub user or organization login (1–39 characters,
-  alphanumerics and single interior hyphens). Missing, malformed, or not a string returns 400
+The session also carries which *kind* of account that login is, because GitHub's App Manifest flow
+has a separate creation endpoint for an organization (see `GET /connect/github` below).
+
+- body: `{ "expected_owner": string, "owner_type"?: "user" | "organization" }`
+  - `expected_owner` — a GitHub user or organization login (1–39 characters, alphanumerics and
+    single interior hyphens). Missing, malformed, or not a string returns 400
+  - `owner_type` — which of the two `expected_owner` is. Defaults to `user` when omitted, which is
+    the behavior of a Worker that predates the field; any other value returns 400. It selects the
+    form target of the connect page and is not part of the owner check, which still compares the
+    created App's owner against `expected_owner` (`security.md` §5.1)
 - Response: `{ "session": string, "expires_at": string }` (ISO 8601)
 
 ### GET /admin/status
@@ -240,6 +248,18 @@ session. The App name carries a random suffix so recreated Apps stay distinguish
 generated per page render and is **not** derived from the session value (`security.md` §5.2). The
 manifest's absolute URLs come from the `WORKER_ORIGIN` binding, not the request Host
 (`security.md` §5.3).
+
+The page posts the manifest to the creation endpoint that matches the session's `owner_type`:
+
+| `owner_type`   | form target                                                     |
+| -------------- | --------------------------------------------------------------- |
+| `user`         | `https://github.com/settings/apps/new`                            |
+| `organization` | `https://github.com/organizations/{expected_owner}/settings/apps/new` |
+
+`https://github.com/settings/apps/new` always creates the App under the signed-in personal
+account, so an organization owner has to be routed to the organization endpoint or the App is
+created in the wrong place and the callback rejects it. Both targets are on `https://github.com`,
+which the page's `form-action` policy already allows.
 
 ### GET /connect/github/callback?code={code}&state={session}
 

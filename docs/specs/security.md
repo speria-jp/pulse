@@ -176,6 +176,18 @@ Therefore:
 - A stored session without an `expected_owner` is treated as invalid (fail-closed), so a session
   issued by an older Worker cannot skip the check.
 
+The session additionally carries an `owner_type` (`user` / `organization`), which selects the
+App-creation endpoint the connect page submits to (`api.md` §5). It is **not** a security control:
+it changes only where the operator is sent, and a wrong value produces a mismatch the check above
+already rejects. A stored session whose `owner_type` is neither value is invalid, the same as a
+malformed record anywhere else — only the admin API writes the field, and it validates it, so a
+third value is corruption rather than an older session. An *absent* one is an older session and
+reads as `user`. Invalidating costs the operator one re-run of `pulse connect github`, which is
+why a corrupt record does not get quietly normalized into a working one. It matters here for one reason — `expected_owner` is interpolated into that URL
+when the type is `organization`, so the page may only build the URL from a login that passed the
+same 1–39 character, alphanumerics-and-single-interior-hyphens validation the admin API applies,
+and percent-encodes it regardless.
+
 This does not defend against an attacker who can already create an App under the expected owner —
 that requires control of the operator's GitHub account or admin rights in the expected
 organization, at which point the App credential is not the weakest link.

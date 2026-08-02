@@ -11,6 +11,7 @@
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
 import { GITHUB_OWNER_PATTERN } from "@pulse/shared";
+import type { GithubOwnerType } from "@pulse/shared";
 import type { AdminSessionVerification, InboxDO } from "./inbox-do.js";
 import { encrypt } from "./crypto.js";
 
@@ -70,21 +71,32 @@ const controlStub = (env: ConnectEnv): ControlStub =>
 
 // --- GitHub API client (production) ---
 
+/**
+ * Fetch options for the code exchange, exported so a test can check that the
+ * runtime accepts them. Every other test injects `githubClient`, so nothing else
+ * ever constructs this request — which is how `redirect: "error"` shipped: the
+ * Fetch standard defines it, workerd rejects it, and the throw surfaced as a
+ * failed exchange only against a real deployment.
+ */
+export const MANIFEST_CONVERSION_INIT: RequestInit = {
+  method: "POST",
+  headers: {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "Pulse-Worker",
+  },
+  // Do not follow a redirect out of api.github.com. workerd takes only "follow"
+  // and "manual"; "manual" hands back the 3xx itself, which the `!res.ok` check
+  // below turns into a failed exchange.
+  redirect: "manual",
+};
+
 const defaultGithubClient: GitHubClient = async (code: string): Promise<GitHubClientResult> => {
   let res: Response;
   try {
     // try-ok: fetch is external I/O; catch network errors at the outside-world boundary
     res = await fetch(
       `https://api.github.com/app-manifests/${encodeURIComponent(code)}/conversions`,
-      {
-        method: "POST",
-        headers: {
-          Accept: "application/vnd.github+json",
-          "User-Agent": "Pulse-Worker",
-        },
-        // Do not follow a redirect out of api.github.com
-        redirect: "error",
-      },
+      MANIFEST_CONVERSION_INIT,
     );
   } catch (err) {
     return {
@@ -190,9 +202,39 @@ const buildManifest = (workerOrigin: string, suffix: string): Record<string, unk
 
 // --- HTML builders ---
 
-const buildConnectPage = (workerOrigin: string, session: string): string => {
+/**
+ * Where the manifest gets posted (api.md §5).
+ *
+ * `https://github.com/settings/apps/new` creates the App under whichever personal
+ * account is signed in, with no way to pick an organization — an organization
+ * owner has its own endpoint, and without it the App lands on the operator's
+ * personal account and the callback's owner check rejects it (security.md §5.1).
+ *
+ * `owner` is already constrained to `GITHUB_OWNER_PATTERN` by the admin API before
+ * it can reach a session; `encodeURIComponent` is the second line of that defense,
+ * since this is the one place a stored login becomes part of a URL.
+ */
+const manifestFormAction = (ownerType: GithubOwnerType, owner: string, session: string): string => {
+  const base =
+    ownerType === "organization"
+      ? `https://github.com/organizations/${encodeURIComponent(owner)}/settings/apps/new`
+      : "https://github.com/settings/apps/new";
+  return `${base}?state=${encodeURIComponent(session)}`;
+};
+
+const buildConnectPage = (
+  workerOrigin: string,
+  session: string,
+  expectedOwner: string,
+  ownerType: GithubOwnerType,
+): string => {
   const manifest = buildManifest(workerOrigin, generateAppNameSuffix());
   const manifestJson = JSON.stringify(manifest);
+  const action = manifestFormAction(ownerType, expectedOwner, session);
+  const ownerLabel =
+    ownerType === "organization"
+      ? `the <strong>${escapeHtml(expectedOwner)}</strong> organization`
+      : `<strong>${escapeHtml(expectedOwner)}</strong>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -210,9 +252,9 @@ const buildConnectPage = (workerOrigin: string, session: string): string => {
 </head>
 <body>
   <h1>Pulse — Connect GitHub</h1>
-  <p>Click the button below to create a personal GitHub App on GitHub.<br>
+  <p>Click the button below to create a GitHub App owned by ${ownerLabel}.<br>
      The webhook URL, permissions, and secrets will be configured automatically.</p>
-  <form method="POST" action="https://github.com/settings/apps/new?state=${encodeURIComponent(session)}">
+  <form method="POST" action="${escapeHtml(action)}">
     <input type="hidden" name="manifest" value="${escapeHtml(manifestJson)}">
     <button type="submit">Create the App on GitHub</button>
   </form>
@@ -321,7 +363,10 @@ export const createConnectRouter = (
   // page → GitHub → callback).
   router.get("/github", async (c) => {
     const session = c.req.query("session");
-    if (!session || !(await controlStub(c.env).verifyAdminSession(session, now())).valid) {
+    const verification = session
+      ? await controlStub(c.env).verifyAdminSession(session, now())
+      : ({ valid: false } as const);
+    if (!session || !verification.valid) {
       return c.text("Forbidden", 403);
     }
 
@@ -330,7 +375,11 @@ export const createConnectRouter = (
     // reaching the Worker through a tunnel or an alternate hostname would otherwise
     // mint an App pointed at that hostname (security.md §5.3).
     const workerOrigin = c.env.WORKER_ORIGIN ?? new URL(c.req.url).origin;
-    return c.html(buildConnectPage(workerOrigin, session), 200, CSP_MANIFEST_FORM);
+    return c.html(
+      buildConnectPage(workerOrigin, session, verification.expected_owner, verification.owner_type),
+      200,
+      CSP_MANIFEST_FORM,
+    );
   });
 
   // GET /connect/github/callback — code exchange + credential storage.

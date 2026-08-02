@@ -93,13 +93,40 @@ export const GithubOwnerSchema = z
   );
 
 /**
+ * Which kind of account a GitHub login names. The Manifest flow has a separate
+ * App-creation endpoint per kind (api.md §5), and nothing in the login itself
+ * says which one applies.
+ */
+export const GithubOwnerTypeSchema = z.enum(["user", "organization"]);
+
+export type GithubOwnerType = z.infer<typeof GithubOwnerTypeSchema>;
+
+/**
+ * The one field Pulse reads out of `GET https://api.github.com/users/{login}`,
+ * narrowed to the owner type the session carries. GitHub capitalizes its values
+ * and has more of them than these two — a Bot login fails to parse, which is the
+ * intended outcome: it is not an account an App can belong to.
+ *
+ * Unknown keys are dropped rather than rejected; this is one field taken out of a
+ * large response owned by someone else, not a contract Pulse defines.
+ */
+export const GithubAccountSchema = z
+  .object({ type: z.enum(["User", "Organization"]) })
+  .transform(({ type }): GithubOwnerType => (type === "Organization" ? "organization" : "user"));
+
+/**
  * `POST /admin/sessions` body. `expected_owner` is the GitHub account the App is
  * expected to belong to; it is bound to the session and checked at the manifest
  * callback (security.md §5.1), so it is required.
+ *
+ * `owner_type` selects which creation endpoint the connect page submits to. It
+ * defaults to `user`, which is what a Worker that predates the field did, so an
+ * older CLI keeps working against a newer Worker.
  */
 export const AdminSessionRequestSchema = z
   .object({
     expected_owner: GithubOwnerSchema,
+    owner_type: GithubOwnerTypeSchema.default("user"),
   })
   .strict();
 

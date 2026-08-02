@@ -215,6 +215,58 @@ describe("POST /admin/sessions", () => {
     expect(stored).toBeUndefined();
   });
 
+  it("stores the owner type with the session, defaulting to user when omitted", async () => {
+    const app = makeAdminApp();
+    const env = makeRealEnv();
+
+    const storedOwnerType = async (): Promise<string | undefined> =>
+      (
+        await runInDurableObject(controlStub(), (_i, state) =>
+          state.storage.get<{ owner_type?: string }>("admin_session"),
+        )
+      )?.owner_type;
+
+    for (const ownerType of ["user", "organization"] as const) {
+      const res = await app.request(
+        "/admin/sessions",
+        sessionRequest({ expected_owner: "speria-jp", owner_type: ownerType }),
+        env,
+      );
+      expect(res.status).toBe(200);
+      expect(await storedOwnerType()).toBe(ownerType);
+    }
+
+    // Omitted: a CLI that predates the field means the personal endpoint
+    const res = await app.request(
+      "/admin/sessions",
+      sessionRequest({ expected_owner: "octocat" }),
+      env,
+    );
+    expect(res.status).toBe(200);
+    expect(await storedOwnerType()).toBe("user");
+  });
+
+  it("rejects an owner_type outside user / organization with 400 and issues no session", async () => {
+    const app = makeAdminApp();
+    const env = makeRealEnv();
+
+    await runInDurableObject(controlStub(), (_i, state) => state.storage.delete("admin_session"));
+
+    for (const ownerType of ["User", "Organization", "org", "", 1, null]) {
+      const res = await app.request(
+        "/admin/sessions",
+        sessionRequest({ expected_owner: "octocat", owner_type: ownerType }),
+        env,
+      );
+      expect(res.status, `owner_type: ${JSON.stringify(ownerType)}`).toBe(400);
+    }
+
+    const stored = await runInDurableObject(controlStub(), (_i, state) =>
+      state.storage.get("admin_session"),
+    );
+    expect(stored).toBeUndefined();
+  });
+
   it("rejects a malformed GitHub login with 400", async () => {
     const app = makeAdminApp();
     const env = makeRealEnv();
