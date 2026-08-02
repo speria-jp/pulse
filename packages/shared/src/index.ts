@@ -49,6 +49,7 @@ export {
   ListAvailableRequestSchema,
   PeekRequestSchema,
   AdminSessionRequestSchema,
+  GithubAccountSchema,
   GithubOwnerSchema,
   GithubOwnerTypeSchema,
   GITHUB_OWNER_PATTERN,

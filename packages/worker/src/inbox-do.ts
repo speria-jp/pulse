@@ -568,9 +568,11 @@ export class InboxDO extends DurableObject<Env> {
    *
    * A record without an `expected_owner` predates owner binding and is treated as
    * invalid — fail closed, rather than letting an old session skip the check.
-   * A record without an `owner_type` only predates the org-endpoint routing, which
-   * decides nothing the owner check does not re-decide, so it reads as `user` (the
-   * behavior before the field) instead of invalidating a live session.
+   * A record without an `owner_type` only predates the org-endpoint routing, so it
+   * reads as `user` (the behavior before the field). A record carrying some *other*
+   * value is a different thing: only the admin API writes that field and it
+   * validates it, so a third value is corruption, and normalizing it to `user`
+   * would serve a working page built from a record nobody wrote.
    */
   async verifyAdminSession(value: string, now: number): Promise<AdminSessionVerification> {
     const session = await this.ctx.storage.get<Partial<AdminSessionRecord>>("admin_session");
@@ -590,10 +592,13 @@ export class InboxDO extends DurableObject<Env> {
     if (typeof session.value !== "string" || !(await timingSafeEqual(session.value, value))) {
       return { valid: false };
     }
+    const ownerType = session.owner_type ?? "user";
+    if (ownerType !== "user" && ownerType !== "organization") return { valid: false };
+
     return {
       valid: true,
       expected_owner: session.expected_owner,
-      owner_type: session.owner_type === "organization" ? "organization" : "user",
+      owner_type: ownerType,
     };
   }
 

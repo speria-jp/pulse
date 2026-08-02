@@ -321,6 +321,30 @@ describe("GET /connect/github — manifest form target", () => {
     );
   });
 
+  it("rejects a session whose stored owner_type is neither value", async () => {
+    const app = makeApp({});
+    const env = makeEnv();
+    const session = await issueSession(app, env, ORG, "organization");
+
+    // Only the admin API writes this field and it validates it, so a third value
+    // is a corrupt record, not an older session — normalizing it to "user" would
+    // present a working page built from a record nobody wrote (security.md §5.1).
+    await runInDurableObject(controlStub(), async (_i, state) => {
+      const record = await state.storage.get<Record<string, unknown>>("admin_session");
+      await state.storage.put("admin_session", { ...record, owner_type: "Organization" });
+    });
+
+    const page = await app.request(`/connect/github?session=${session}`, {}, env);
+    expect(page.status).toBe(403);
+
+    const callback = await app.request(
+      `/connect/github/callback?code=validcode&state=${session}`,
+      {},
+      env,
+    );
+    expect(callback.status).toBe(403);
+  });
+
   it("names the expected owner on the page so the operator can see the target account", async () => {
     const app = makeApp({});
     const env = makeEnv();

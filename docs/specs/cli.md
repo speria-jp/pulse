@@ -238,10 +238,11 @@ pulse connect github --recreate                   # recreate the App (credential
    profile's config.json → an interactive prompt. The resolved value is saved to the profile,
    so a later `--recreate` does not prompt again; `--owner` overwrites the saved value.
    The login is validated locally (1–39 characters, alphanumerics and single interior hyphens)
-   before the session is requested. When the value is absent and stdin is not a TTY, exit with
-   an error telling the user to pass `--owner` rather than hanging on a prompt. Resolution
-   happens only when the flow will actually run, so an already-connected instance still exits
-   without asking for an owner
+   before the session is requested, and is written to the profile only once step 3 has confirmed
+   the account exists, so a typo does not become the value a later `--recreate` reuses. When the
+   value is absent and stdin is not a TTY, exit with an error telling the user to pass `--owner`
+   rather than hanging on a prompt. Resolution happens only when the flow will actually run, so an
+   already-connected instance still exits without asking for an owner
 3. Resolve whether that login is a user or an organization, because GitHub's Manifest flow creates
    the App under the signed-in personal account unless the browser is sent to the organization's
    own creation endpoint (`docs/specs/api.md` §5). `--owner-type user|organization` states it
@@ -253,7 +254,9 @@ pulse connect github --recreate                   # recreate the App (credential
    any other failure is also an error, and it names `--owner-type` as the way past it. `PULSE_GITHUB_API`
    overrides the API base (the test suite)
 4. Issue a short-lived session nonce via `POST /admin/sessions`, passing the expected owner and its
-   type, and open `/connect/github?session=...` in the browser. The URL carries the session nonce, so it is
+   type. A 400 there means the instance predates `owner_type` and rejects the field, so the error
+   tells the user to run `pulse deploy` — the schema message alone does not say that. Then
+   open `/connect/github?session=...` in the browser. The URL carries the session nonce, so it is
    written to stderr **only when the browser could not be launched** — on an agent-driven machine
    stderr is routinely captured into a transcript kept far longer than the 10-minute TTL
    (`docs/specs/security.md` §5.2). The browser is launched without a shell, and the launch result

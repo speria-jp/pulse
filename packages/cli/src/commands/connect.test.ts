@@ -391,7 +391,7 @@ describe("pulse connect github — expected App owner", () => {
     expect(sessionBodies()).toEqual([]);
   });
 
-  it("exits non-zero naming the login when GitHub does not know it", async () => {
+  it("exits non-zero naming the login when GitHub does not know it, without saving the typo", async () => {
     githubApi.setHandler(() => ({ status: 404, body: { message: "Not Found" } }));
     config = await makeConfigDir("pulse-connect", connectProfileConfig(server.url));
 
@@ -402,6 +402,44 @@ describe("pulse connect github — expected App owner", () => {
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain("no-such-org");
     expect(sessionBodies()).toEqual([]);
+    // A typo must not become the value a later --recreate reuses
+    expect((await readProfile(config.configDir))["github_owner"]).toBe(OWNER);
+  });
+
+  it("exits non-zero naming --owner-type for an account type it does not understand", async () => {
+    // A Bot login, or a response without the field at all
+    for (const body of [{ login: "some-bot", type: "Bot" }, { login: "x" }]) {
+      githubApi.setHandler(() => ({ body }));
+      config = await makeConfigDir("pulse-connect", connectProfileConfig(server.url));
+
+      const result = await runCli(["connect", "github", "--recreate"], {
+        env: connectEnv(config.configDir),
+      });
+
+      expect(result.code, JSON.stringify(body)).not.toBe(0);
+      expect(result.stderr).toContain("--owner-type");
+      await config.cleanup();
+      config = undefined;
+    }
+    expect(sessionBodies()).toEqual([]);
+  });
+
+  it("tells the user to run pulse deploy when the instance rejects owner_type", async () => {
+    // A Worker deployed before the field exists rejects it with the schema's 400
+    server.setHandler((req) => {
+      if (req.method === "POST" && req.path === "/admin/sessions") {
+        return { status: 400, body: { code: "invalid_request", message: "unrecognized key" } };
+      }
+      return { body: { app_created: true, created_at: CREATED_AT_1 } };
+    });
+    config = await makeConfigDir("pulse-connect", connectProfileConfig(server.url));
+
+    const result = await runCli(["connect", "github", "--recreate"], {
+      env: connectEnv(config.configDir),
+    });
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("pulse deploy");
   });
 
   it("exits non-zero naming --owner-type when the lookup fails, rather than assuming a user", async () => {

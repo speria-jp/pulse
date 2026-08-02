@@ -98,6 +98,9 @@ Setup is CLI-driven (`pulse setup`); see [cli.md](cli.md) for the CLI-side tests
   `https://github.com/organizations/{expected_owner}/settings/apps/new`, not the personal endpoint
 - A session with `owner_type: "user"` posts to `https://github.com/settings/apps/new`
 - A session stored without an `owner_type` posts to the personal endpoint (the pre-field behavior)
+- A session whose stored `owner_type` is neither `user` nor `organization` is invalid: the entry
+  page and the callback both return 403, rather than the value being normalized to `user`
+  (`security.md` §5.1)
 - Either form target carries the session as its `state` query parameter
 - The page names the expected owner, so the operator can see which account the App will belong to
   before submitting

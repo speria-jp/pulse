@@ -14,7 +14,12 @@
  * unless `--recreate` is given for github (which rotates the App credential).
  */
 import { parseArgs } from "node:util";
-import { GithubOwnerSchema, GithubOwnerTypeSchema, type GithubOwnerType } from "@pulse/shared";
+import {
+  GithubAccountSchema,
+  GithubOwnerSchema,
+  GithubOwnerTypeSchema,
+  type GithubOwnerType,
+} from "@pulse/shared";
 import { loadConfig, resolveProfile, saveConfig, type Config } from "../config.js";
 import { fetchGithubStatus, pollIntervalMs, type GithubConnectStatus } from "../cloudflare.js";
 import { SUPPORTED_SOURCES } from "../sources.js";
@@ -87,7 +92,13 @@ const createAdminSession = async (
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
-    throw new Error(`Failed to create a session (${res.status}): ${detail}`);
+    // An instance deployed before `owner_type` existed rejects the field outright,
+    // and its schema error does not say which side is behind.
+    const hint =
+      res.status === 400
+        ? "\n  A deployment that predates `owner_type` rejects it. Run `pulse deploy` to update the Worker."
+        : "";
+    throw new Error(`Failed to create a session (${res.status}): ${detail}${hint}`);
   }
   return (await res.json()) as AdminSession;
 };
@@ -140,13 +151,15 @@ const waitForGithubConnected = async (
 /**
  * Resolves the GitHub login the created App must belong to (security.md §5.1).
  * Order: `--owner` → the profile's `github_owner` → an interactive prompt.
- * The resolved value is saved to the profile so a later `--recreate` does not ask
- * again. Called only once the flow is actually going to run, so an
- * already-connected instance never has to answer for it.
+ * Called only once the flow is actually going to run, so an already-connected
+ * instance never has to answer for it.
+ *
+ * Saving is the caller's job, and it waits until `resolveOwnerType` has confirmed
+ * the account exists: a login that passes the pattern but not GitHub is a typo,
+ * and persisting it here made it the value the next `--recreate` reused.
  */
 const resolveExpectedOwner = async (
   config: Config,
-  profileName: string,
   ownerFlag: string | undefined,
 ): Promise<string> => {
   const given = ownerFlag ?? config.github_owner;
@@ -184,9 +197,6 @@ const resolveExpectedOwner = async (
     owner = answer.trim();
   }
 
-  if (owner !== config.github_owner) {
-    await saveConfig(profileName, { ...config, github_owner: owner });
-  }
   return owner;
 };
 
@@ -248,12 +258,14 @@ const resolveOwnerType = async (
   }
 
   // try-ok: the response is another host's bytes; a non-JSON body is a message, not a crash
-  const body = (await res.json().catch(() => undefined)) as { type?: unknown } | undefined;
-  if (body?.type === "Organization") return "organization";
-  if (body?.type === "User") return "user";
-  throw new Error(
-    `GitHub did not say whether '${owner}' is a user or an organization.\n` + OWNER_TYPE_HINT,
-  );
+  const raw: unknown = await res.json().catch(() => undefined);
+  const parsed = GithubAccountSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(
+      `GitHub did not say whether '${owner}' is a user or an organization.\n` + OWNER_TYPE_HINT,
+    );
+  }
+  return parsed.data;
 };
 
 type GithubConnectOptions = {
@@ -288,8 +300,14 @@ const connectGitHub = async (options: GithubConnectOptions): Promise<void> => {
     return;
   }
 
-  const expectedOwner = await resolveExpectedOwner(config, profileName, ownerFlag);
+  const expectedOwner = await resolveExpectedOwner(config, ownerFlag);
   const ownerType = await resolveOwnerType(expectedOwner, ownerTypeFlag);
+
+  // Only now is the login known to name a real account, so a later `--recreate`
+  // cannot inherit a typo.
+  if (expectedOwner !== config.github_owner) {
+    await saveConfig(profileName, { ...config, github_owner: expectedOwner });
+  }
 
   const session = await createAdminSession(endpoint, adminToken, expectedOwner, ownerType);
   const connectUrl = `${endpoint}/connect/github?session=${encodeURIComponent(session.session)}`;

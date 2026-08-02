@@ -102,6 +102,19 @@ export const GithubOwnerTypeSchema = z.enum(["user", "organization"]);
 export type GithubOwnerType = z.infer<typeof GithubOwnerTypeSchema>;
 
 /**
+ * The one field Pulse reads out of `GET https://api.github.com/users/{login}`,
+ * narrowed to the owner type the session carries. GitHub capitalizes its values
+ * and has more of them than these two — a Bot login fails to parse, which is the
+ * intended outcome: it is not an account an App can belong to.
+ *
+ * Unknown keys are dropped rather than rejected; this is one field taken out of a
+ * large response owned by someone else, not a contract Pulse defines.
+ */
+export const GithubAccountSchema = z
+  .object({ type: z.enum(["User", "Organization"]) })
+  .transform(({ type }): GithubOwnerType => (type === "Organization" ? "organization" : "user"));
+
+/**
  * `POST /admin/sessions` body. `expected_owner` is the GitHub account the App is
  * expected to belong to; it is bound to the session and checked at the manifest
  * callback (security.md §5.1), so it is required.
