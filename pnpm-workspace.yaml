@@ -37,3 +37,6 @@ catalog:
   "@clack/prompts": "1.7.0"
   neverthrow: "8.2.0"
   "@types/node": "24.10.0"
+
+overrides:
+  "vite@>=8.0.0 <8.1.7": 8.1.7
