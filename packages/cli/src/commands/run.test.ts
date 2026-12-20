@@ -238,6 +238,7 @@ describe("pulse run", () => {
       name: "closed stdin",
       args: ["--", "node", "-e", "process.stdin.destroy(); process.exit(3)"],
     },
+    { name: "synchronous spawn failure", args: ["--", ""] },
     { name: "missing executable", args: ["--", "pulse-missing-" + randomUUID()] },
     {
       name: "handled timeout",

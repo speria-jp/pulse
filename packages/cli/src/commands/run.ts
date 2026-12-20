@@ -76,10 +76,17 @@ export const runCommand = async (
     const envelopeJson = JSON.stringify(event);
 
     const exitCode = await new Promise<number>((resolve) => {
-      const child = spawn(commandArgs[0]!, commandArgs.slice(1), {
-        stdio: ["pipe", "inherit", "inherit"],
-        timeout: timeoutSeconds * 1000,
-      });
+      let child;
+      try {
+        child = spawn(commandArgs[0]!, commandArgs.slice(1), {
+          stdio: ["pipe", "inherit", "inherit"],
+          timeout: timeoutSeconds * 1000,
+        });
+      } catch {
+        // Invalid spawn arguments throw before a child can emit error or close.
+        resolve(1);
+        return;
+      }
 
       let failed = false;
       child.on("error", () => {
