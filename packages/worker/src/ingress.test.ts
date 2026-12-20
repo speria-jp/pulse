@@ -598,19 +598,19 @@ describe("fan-out partial failure", () => {
 
 // --- envelope schema enforcement (events.md §1) ---
 
-describe("POST /webhook/github — envelope validation", () => {
-  const buildCapturingApp = () => {
-    const enqueued: unknown[] = [];
-    const { app, mockEnv } = buildUnitApp({
-      getEncryptedWebhookSecret: async () => await encrypt(ENCRYPTION_KEY, TEST_SECRET),
-      enqueue: async (...args: unknown[]) => {
-        enqueued.push(args[0]);
-        return { event_id: "evt_1", duplicate: false };
-      },
-    });
-    return { app, mockEnv, enqueued };
-  };
+const buildCapturingApp = () => {
+  const enqueued: unknown[] = [];
+  const { app, mockEnv } = buildUnitApp({
+    getEncryptedWebhookSecret: async () => await encrypt(ENCRYPTION_KEY, TEST_SECRET),
+    enqueue: async (...args: unknown[]) => {
+      enqueued.push(args[0]);
+      return { event_id: "evt_1", duplicate: false };
+    },
+  });
+  return { app, mockEnv, enqueued };
+};
 
+describe("POST /webhook/github — envelope validation", () => {
   it("rejects an oversized delivery id with 400 and stores nothing", async () => {
     const { app, mockEnv, enqueued } = buildCapturingApp();
 
@@ -649,23 +649,23 @@ describe("POST /webhook/github — envelope validation", () => {
 
 // --- registry lookup + check ordering (events.md §5, security.md §3) ---
 
-describe("POST /webhook/:source — registry lookup and check ordering", () => {
-  /** Counts what a request actually costs on the unauthenticated path. */
-  const buildProbeApp = () => {
-    const cost = { secretFetches: 0, enqueues: 0 };
-    const { app, mockEnv } = buildUnitApp({
-      getEncryptedWebhookSecret: async () => {
-        cost.secretFetches += 1;
-        return await encrypt(ENCRYPTION_KEY, TEST_SECRET);
-      },
-      enqueue: async () => {
-        cost.enqueues += 1;
-        return { event_id: "evt_1", duplicate: false };
-      },
-    });
-    return { app, mockEnv, cost };
-  };
+/** Counts what a request actually costs on the unauthenticated path. */
+const buildProbeApp = () => {
+  const cost = { secretFetches: 0, enqueues: 0 };
+  const { app, mockEnv } = buildUnitApp({
+    getEncryptedWebhookSecret: async () => {
+      cost.secretFetches += 1;
+      return await encrypt(ENCRYPTION_KEY, TEST_SECRET);
+    },
+    enqueue: async () => {
+      cost.enqueues += 1;
+      return { event_id: "evt_1", duplicate: false };
+    },
+  });
+  return { app, mockEnv, cost };
+};
 
+describe("POST /webhook/:source — registry lookup and check ordering", () => {
   it("returns 404 for Object.prototype member names and processes nothing", async () => {
     // A plain object literal resolved these to inherited truthy values, so they
     // passed the 404 guard and reached the secret fetch + decrypt before failing

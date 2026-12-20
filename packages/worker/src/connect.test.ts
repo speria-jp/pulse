@@ -535,13 +535,13 @@ describe("GET /connect/github/callback", () => {
 
 // --- owner verification (security.md §5.1) ---
 
-describe("GET /connect/github/callback — App owner verification", () => {
-  const ownerClient = (login: unknown) =>
-    vi.fn().mockResolvedValue({
-      ok: true,
-      data: { ...mockConversionResponse, owner_login: login },
-    });
+const ownerClient = (login: unknown) =>
+  vi.fn().mockResolvedValue({
+    ok: true,
+    data: { ...mockConversionResponse, owner_login: login },
+  });
 
+describe("GET /connect/github/callback — App owner verification", () => {
   it("stores the credential when the App owner matches the session's expected owner", async () => {
     const github = ownerClient("speria-jp");
     const app = makeApp({ githubClient: github });

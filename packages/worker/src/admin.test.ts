@@ -133,6 +133,13 @@ const sessionRequest = (body: unknown = { expected_owner: "octocat" }): RequestI
   body: typeof body === "string" ? body : JSON.stringify(body),
 });
 
+const storedOwnerType = async (): Promise<string | undefined> =>
+  (
+    await runInDurableObject(controlStub(), (_i, state) =>
+      state.storage.get<{ owner_type?: string }>("admin_session"),
+    )
+  )?.owner_type;
+
 describe("POST /admin/sessions", () => {
   it("returns a session nonce with an expiry and stores it in the DO (10-minute TTL)", async () => {
     const app = makeAdminApp();
@@ -218,13 +225,6 @@ describe("POST /admin/sessions", () => {
   it("stores the owner type with the session, defaulting to user when omitted", async () => {
     const app = makeAdminApp();
     const env = makeRealEnv();
-
-    const storedOwnerType = async (): Promise<string | undefined> =>
-      (
-        await runInDurableObject(controlStub(), (_i, state) =>
-          state.storage.get<{ owner_type?: string }>("admin_session"),
-        )
-      )?.owner_type;
 
     for (const ownerType of ["user", "organization"] as const) {
       const res = await app.request(
@@ -374,6 +374,25 @@ describe("GET /admin/sources/github/status", () => {
 // A mismatched ENCRYPTION_KEY is invisible in every other field: app_created and
 // created_at live in DO storage, which a key change does not touch, so the instance
 // reports itself provisioned while every webhook fails on the decrypt.
+const clearStoredSecrets = async (): Promise<void> => {
+  await runInDurableObject(controlStub(), async (_instance, state) => {
+    await state.storage.delete(["webhook_secret:github", "webhook_secret:sentry"]);
+  });
+};
+
+const storeSecret = async (source: string, secret: string, encKey: string): Promise<void> => {
+  const res = await makeAdminApp().request(
+    `/admin/sources/${source}/secret`,
+    {
+      method: "PUT",
+      headers: { ...authHeader(), "Content-Type": "application/json" },
+      body: JSON.stringify({ secret }),
+    },
+    makeRealEnv({ ENCRYPTION_KEY: encKey }),
+  );
+  expect(res.status).toBe(200);
+};
+
 describe("GET /admin/sources/:source/status — secret health", () => {
   const OTHER_ENC_KEY = "a-completely-different-key-32chr!";
 
@@ -382,25 +401,6 @@ describe("GET /admin/sources/:source/status — secret health", () => {
     secret_decryptable: boolean;
     app_created?: boolean;
     created_at?: string | null;
-  };
-
-  const clearStoredSecrets = async (): Promise<void> => {
-    await runInDurableObject(controlStub(), async (_instance, state) => {
-      await state.storage.delete(["webhook_secret:github", "webhook_secret:sentry"]);
-    });
-  };
-
-  const storeSecret = async (source: string, secret: string, encKey: string): Promise<void> => {
-    const res = await makeAdminApp().request(
-      `/admin/sources/${source}/secret`,
-      {
-        method: "PUT",
-        headers: { ...authHeader(), "Content-Type": "application/json" },
-        body: JSON.stringify({ secret }),
-      },
-      makeRealEnv({ ENCRYPTION_KEY: encKey }),
-    );
-    expect(res.status).toBe(200);
   };
 
   const readStatus = async (source: string, encKey: string): Promise<SecretStatus> => {
@@ -629,13 +629,13 @@ describe("admin API response hygiene", () => {
 
 // --- source validation (api.md §4) ---
 
-describe("PUT /admin/sources/:source/secret — source validation", () => {
-  const putSecret = (source: string, secret: string): RequestInit => ({
-    method: "PUT",
-    headers: { ...authHeader(), "Content-Type": "application/json" },
-    body: JSON.stringify({ secret }),
-  });
+const putSecret = (source: string, secret: string): RequestInit => ({
+  method: "PUT",
+  headers: { ...authHeader(), "Content-Type": "application/json" },
+  body: JSON.stringify({ secret }),
+});
 
+describe("PUT /admin/sources/:source/secret — source validation", () => {
   it("returns 404 for a source that is not in the adapter registry", async () => {
     const app = makeAdminApp();
     const env = makeRealEnv();

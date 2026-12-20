@@ -141,6 +141,11 @@ const existingProfileConfig = (endpoint: string): Record<string, unknown> => ({
   ...savedSecrets,
 });
 
+const withoutEncryptionKey = (endpoint: string): Record<string, unknown> => {
+  const { encryption_key: _dropped, ...rest } = existingProfileConfig(endpoint);
+  return rest;
+};
+
 describe("pulse setup", () => {
   let server: MockServer;
   let config: TestConfigDir;
@@ -374,14 +379,6 @@ describe("pulse setup", () => {
   // Deploying a fresh key over a DO that holds credentials encrypted with the old
   // one breaks every webhook while the instance keeps reporting itself configured.
   describe("encryption key safety", () => {
-    const withoutEncryptionKey = (endpoint: string): Record<string, unknown> => {
-      const { encryption_key: _dropped, ...rest } = existingProfileConfig(endpoint) as Record<
-        string,
-        unknown
-      >;
-      return rest;
-    };
-
     it("refuses to run when the profile kept other secrets but lost encryption_key", async () => {
       config = await makeConfigDir("pulse-existing", withoutEncryptionKey(server.url));
 
