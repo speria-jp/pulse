@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import type { ApiClient } from "../api-client.js";
 import type { Config } from "../config.js";
 import { z } from "zod";
-import { DEFAULTS, MAX_BATCH } from "@pulse/shared";
+import { DEFAULTS, MAX_BATCH, LeasedEventSchema } from "@pulse/shared";
 
 export const runCommand = async (
   api: ApiClient,
@@ -53,24 +53,20 @@ export const runCommand = async (
   const maxEvents = max.data;
   const timeoutSeconds = timeout.data;
 
-  const res = await api.claimNext(maxEvents);
-
-  if (!res.ok) {
-    process.stderr.write(`error: ${res.error.message}\n`);
-    process.exit(1);
-  }
-
-  const events = res.data as Array<{
-    id: string;
-    lease_id: string;
-    [key: string]: unknown;
-  }>;
-
-  if (events.length === 0) {
-    process.exit(0);
-  }
-
-  for (const event of events) {
+  const grants = z.array(z.object(LeasedEventSchema.shape)).max(1);
+  for (let i = 0; i < maxEvents; i++) {
+    const res = await api.claimNext(1);
+    if (!res.ok) {
+      process.stderr.write("error: claim-next failed\n");
+      process.exit(1);
+    }
+    const parsed = grants.safeParse(res.data);
+    if (!parsed.success) {
+      process.stderr.write("error: invalid claim-next response\n");
+      process.exit(1);
+    }
+    const [event] = parsed.data;
+    if (!event) return;
     const envelopeJson = JSON.stringify(event);
 
     const exitCode = await new Promise<number>((resolve) => {
@@ -79,11 +75,15 @@ export const runCommand = async (
         timeout: timeoutSeconds * 1000,
       });
 
-      child.stdin.write(envelopeJson);
-      child.stdin.end();
-
-      child.on("close", (code) => resolve(code ?? 1));
-      child.on("error", () => resolve(1));
+      let failed = false;
+      child.on("error", () => {
+        failed = true;
+      });
+      child.stdin.on("error", () => {
+        failed = true;
+      });
+      child.once("close", (code) => resolve(failed || child.killed ? 1 : (code ?? 1)));
+      child.stdin.end(envelopeJson);
     });
 
     if (exitCode === 0) {

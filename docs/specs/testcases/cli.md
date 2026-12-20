@@ -222,7 +222,11 @@ The Cloudflare API is mocked (verifies that deploy is actually run).
 - Kills and retries if the child process times out
 - Rejects with an error before running if the command timeout is set to at least the
   lease duration
-- Processes at most N events with `--max N`, then exits
+- Claims one event at a time, waiting for each report, and stops after N children or the first empty response
+- A successful retry counts toward N and allows the next child to run
+- Invalid or multiple grants and missing lease IDs exit 1 without spawning or reporting
+- Unknown top-level fields are discarded while opaque payloads reach stdin intact
+- A closed stdin during a large write, missing executable or timeout handled with exit 0 each cause exactly one retry
 - If there are no pending events, does nothing and exits 0
 
 ## pulse next

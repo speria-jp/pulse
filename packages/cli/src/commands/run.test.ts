@@ -27,12 +27,26 @@ process.stdin.on("data", (c) => { d += c; });
 process.stdin.on("end", () => {
   fs.writeFileSync(process.env.OUT_FILE, d);
   const sleepMs = Number(process.env.SLEEP_MS || "0");
-  const exitCode = Number(process.env.EXIT_CODE || "0");
+  const exitCode = JSON.parse(d).id === "evt_1" ? Number(process.env.EXIT_CODE || "0") : 0;
   setTimeout(() => process.exit(exitCode), sleepMs);
 });
 `;
 
 const childCommand = ["--", "node", "-e", CHILD_SCRIPT];
+
+const grant = (n: number) => ({
+  id: `evt_${n}`,
+  source: "github",
+  source_event_id: `d${n}`,
+  event_type: "issues.opened",
+  received_at: 1,
+  status: "leased",
+  attempts: 1,
+  subject: '{"type":"issue"}',
+  payload: { opaque: [null, "value"] },
+  lease_id: `lease_${n}`,
+  lease_expires_at: 300001,
+});
 
 describe("pulse run", () => {
   let server: MockServer;
@@ -83,10 +97,10 @@ describe("pulse run", () => {
   });
 
   it("claims an event, passes the envelope JSON to the child's stdin, and acks on exit 0", async () => {
-    const event = { id: "evt_1", lease_id: "lease_1", source: "github" };
+    const event = grant(1);
     server.setHandler((req) => {
       if (req.method === "POST" && req.path === "/events/claim-next") {
-        return { body: [event] };
+        return { body: [{ ...event, future: true }] };
       }
       return { body: {} };
     });
@@ -108,7 +122,7 @@ describe("pulse run", () => {
   });
 
   it("retries when the child exits non-zero", async () => {
-    const event = { id: "evt_1", lease_id: "lease_1", source: "github" };
+    const event = grant(1);
     server.setHandler((req) => {
       if (req.method === "POST" && req.path === "/events/claim-next") {
         return { body: [event] };
@@ -130,7 +144,7 @@ describe("pulse run", () => {
   });
 
   it("kills the child on timeout and retries", async () => {
-    const event = { id: "evt_1", lease_id: "lease_1", source: "github" };
+    const event = grant(1);
     server.setHandler((req) => {
       if (req.method === "POST" && req.path === "/events/claim-next") {
         return { body: [event] };
@@ -166,32 +180,87 @@ describe("pulse run", () => {
     expect(server.requests.length).toBe(0);
   });
 
-  it("--max N processes at most N events", async () => {
-    const pool = [
-      { id: "evt_1", lease_id: "lease_1", source: "github" },
-      { id: "evt_2", lease_id: "lease_2", source: "github" },
-    ];
-    server.setHandler((req) => {
-      if (req.method === "POST" && req.path === "/events/claim-next") {
-        const body = JSON.parse(req.body) as { max?: number };
-        return { body: pool.slice(0, body.max ?? 1) };
-      }
-      return { body: {} };
+  it.each(["ack", "retry"])("claims sequentially after %s up to the limit", async (first) => {
+    const pool = [grant(1), grant(2), grant(3)];
+    server.setHandler((req) => ({
+      body: req.path === "/events/claim-next" ? pool.splice(0, 1) : {},
+    }));
+    const result = await runCli(["run", "--max", "2", ...childCommand], {
+      env: {
+        PULSE_CONFIG_DIR: config.configDir,
+        OUT_FILE: outFile,
+        EXIT_CODE: first === "ack" ? "0" : "3",
+      },
     });
-
-    const result = await runCli(["run", "--max", "1", ...childCommand], {
-      env: { PULSE_CONFIG_DIR: config.configDir, OUT_FILE: outFile, EXIT_CODE: "0" },
-    });
-
     expect(result.code).toBe(0);
-    const claimNextRequest = server.requests.find(
-      (r) => r.method === "POST" && r.path === "/events/claim-next",
-    );
-    expect(JSON.parse(claimNextRequest!.body)).toMatchObject({ max: 1 });
-
-    const ackRequests = server.requests.filter((r) => r.path.endsWith("/ack"));
-    expect(ackRequests).toHaveLength(1);
-    expect(ackRequests[0]!.path).toBe("/events/evt_1/ack");
+    expect(server.requests.map((r) => r.path)).toEqual([
+      "/events/claim-next",
+      `/events/evt_1/${first}`,
+      "/events/claim-next",
+      "/events/evt_2/ack",
+    ]);
+    for (const req of server.requests.filter((r) => r.path.endsWith("/claim-next")))
+      expect(JSON.parse(req.body)).toEqual({ max: 1 });
+    expect(server.requests[3]!.headers["x-lease-id"]).toBe("lease_2");
+  });
+  it("stops on the first empty claim before max", async () => {
+    const pool = [grant(1)];
+    server.setHandler((req) => ({
+      body: req.path === "/events/claim-next" ? pool.splice(0, 1) : {},
+    }));
+    const result = await runCli(["run", "--max", "3", ...childCommand], {
+      env: { PULSE_CONFIG_DIR: config.configDir, OUT_FILE: outFile },
+    });
+    expect(result.code).toBe(0);
+    expect(server.requests.map((r) => r.path)).toEqual([
+      "/events/claim-next",
+      "/events/evt_1/ack",
+      "/events/claim-next",
+    ]);
+  });
+  it.each([
+    { name: "object", body: grant(1) },
+    { name: "invalid grant", body: [{}] },
+    { name: "missing lease", body: [{ ...grant(1), lease_id: undefined }] },
+    { name: "multiple grants", body: [grant(1), grant(2)] },
+  ])("rejects $name before spawning", async ({ body }) => {
+    server.setHandler(() => ({ body }));
+    const result = await runCli(["run", ...childCommand], {
+      env: { PULSE_CONFIG_DIR: config.configDir, OUT_FILE: outFile },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("invalid claim-next response");
+    expect(server.requests).toHaveLength(1);
+    await expect(readFile(outFile)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+  it.each([
+    {
+      name: "closed stdin",
+      args: ["--", "node", "-e", "process.stdin.destroy(); process.exit(3)"],
+    },
+    { name: "missing executable", args: ["--", "pulse-missing-" + randomUUID()] },
+    {
+      name: "handled timeout",
+      args: [
+        "--timeout",
+        "1",
+        "--",
+        "node",
+        "-e",
+        "process.on('SIGTERM',()=>process.exit(0));process.stdin.resume();setTimeout(()=>process.exit(0),3000)",
+      ],
+    },
+  ])("retries exactly once for $name", async ({ name, args }) => {
+    const event =
+      name === "closed stdin" ? { ...grant(1), payload: "x".repeat(2 * 1024 * 1024) } : grant(1);
+    server.setHandler((req) => ({ body: req.path === "/events/claim-next" ? [event] : {} }));
+    const result = await runCli(["run", ...args], { env: { PULSE_CONFIG_DIR: config.configDir } });
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(server.requests.map((r) => r.path)).toEqual([
+      "/events/claim-next",
+      "/events/evt_1/retry",
+    ]);
   });
 
   it("runs nothing and exits 0 when there are no pending events", async () => {
