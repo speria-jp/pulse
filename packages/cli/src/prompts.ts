@@ -26,12 +26,12 @@ export const log = {
 
 export const spinner = (): p.SpinnerResult => p.spinner({ output });
 
-const exitOnCancel = <T>(result: T | symbol): T => {
+const exitOnCancel = <T>(result: T | typeof p.CANCEL_SYMBOL): T => {
   if (p.isCancel(result)) {
     p.cancel("Cancelled", { output });
     process.exit(1);
   }
-  return result as T;
+  return result;
 };
 
 type WithoutCommon<T> = Omit<T, keyof p.CommonOptions>;

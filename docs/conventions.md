@@ -129,7 +129,7 @@ claim(
 - Write tests against observable behavior. Do not test private functions directly
 - Place test files as `*.test.ts` in the same directory as the code under test (co-location)
 - Mock boundary: mock only external SaaS (GitHub, Cloudflare API). Use the real thing for DO
-  storage / SQLite via `@cloudflare/vitest-pool-workers`
+  storage / SQLite via `@cloudflare/vitest-plugin`
 - Make nondeterministic values — time, ID generation, randomness — injectable, and fix them in
   tests (required for testing lease expiry, retention, and backoff)
 - Test failure and recovery paths — retry / lease expiry / reconnection / dedup, etc. — more

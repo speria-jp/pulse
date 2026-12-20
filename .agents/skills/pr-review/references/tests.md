@@ -20,7 +20,7 @@ So a behavioral change should show up in three places.
 The right layer for the behavior (`testcases/index.md`):
 
 - **unit** — `InboxStore` logic, source adapters, schemas
-- **worker** — integration through the fetch handler, via `@cloudflare/vitest-pool-workers`
+- **worker** — integration through the fetch handler, via `@cloudflare/vitest-plugin`
 - **cli** — command level, against a mock API server
 
 A signature-verification rejection tested only as a unit function, when the point is that ingress
@@ -32,7 +32,7 @@ rejects the request, is testing the wrong layer.
   finding — it pins the implementation, not the contract.
 - Test files are co-located as `*.test.ts` beside the code under test.
 - **Mock boundary: external SaaS only** (GitHub, Cloudflare API). DO storage and SQLite are used
-  for real through `@cloudflare/vitest-pool-workers`. A mocked `InboxStore` or a stubbed DO in a
+  for real through `@cloudflare/vitest-plugin`. A mocked `InboxStore` or a stubbed DO in a
   test that is about storage behavior is a `major` finding.
 - Time, ID generation, and randomness are injected and pinned. A test that cannot pin them cannot
   test lease expiry, retention, or backoff — and one that sleeps to wait for expiry is flaky by

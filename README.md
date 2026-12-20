@@ -243,7 +243,7 @@ pnpm build       # bundle the Worker into the CLI assets
 ```
 
 TypeScript on Cloudflare Workers with a SQLite-backed Durable Object, hono, zod, and neverthrow;
-tested with vitest and `@cloudflare/vitest-pool-workers`. Node and pnpm versions are pinned in
+tested with vitest and `@cloudflare/vitest-plugin`. Node and pnpm versions are pinned in
 `mise.toml`. See [AGENTS.md](AGENTS.md) for the repository layout and
 [docs/conventions.md](docs/conventions.md) for the implementation conventions.
 

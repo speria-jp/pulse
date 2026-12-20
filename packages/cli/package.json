@@ -38,7 +38,7 @@
     "@clack/prompts": "catalog:",
     "@pulse/shared": "workspace:*",
     "@types/node": "catalog:",
-    "esbuild": "^0.28.0",
+    "esbuild": "catalog:",
     "neverthrow": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",

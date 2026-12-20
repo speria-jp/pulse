@@ -16,7 +16,7 @@ This directory is the starting point of the implementation flow:
 ## Layers
 
 - **unit**: `InboxStore` (the logic inside the DO), source adapters, schemas. vitest.
-- **worker**: integration tests through the fetch handler. `@cloudflare/vitest-pool-workers`.
+- **worker**: integration tests through the fetch handler. `@cloudflare/vitest-plugin`.
 - **cli**: command-level tests against a mock API server.
 
 ## Contents
