@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { parseArgs } from "node:util";
 import type { ApiClient } from "../api-client.js";
 import type { Config } from "../config.js";
-import { DEFAULTS } from "@pulse/shared";
+import { z } from "zod";
+import { DEFAULTS, MAX_BATCH } from "@pulse/shared";
 
 export const runCommand = async (
   api: ApiClient,
@@ -30,16 +31,27 @@ export const runCommand = async (
     process.exit(1);
   }
 
-  const maxEvents = parseInt(values.max as string, 10);
-  const timeoutSeconds = parseInt(values.timeout as string, 10);
-
-  // Validate timeout < lease duration at startup
-  if (timeoutSeconds >= DEFAULTS.lease_duration_seconds) {
+  const decimal = z
+    .string()
+    .regex(/^[0-9]+$/)
+    .transform(Number)
+    .pipe(z.number().int().positive());
+  const max = decimal.pipe(z.number().max(MAX_BATCH)).safeParse(values.max);
+  if (!max.success) {
+    process.stderr.write(`error: --max must be a positive decimal integer up to ${MAX_BATCH}\n`);
+    process.exit(1);
+  }
+  const timeout = decimal
+    .pipe(z.number().lt(DEFAULTS.lease_duration_seconds))
+    .safeParse(values.timeout);
+  if (!timeout.success) {
     process.stderr.write(
-      `error: timeout (${timeoutSeconds}s) must be shorter than lease duration (${DEFAULTS.lease_duration_seconds}s)\n`,
+      `error: --timeout must be a positive decimal integer and must be shorter than lease duration (${DEFAULTS.lease_duration_seconds}s)\n`,
     );
     process.exit(1);
   }
+  const maxEvents = max.data;
+  const timeoutSeconds = timeout.data;
 
   const res = await api.claimNext(maxEvents);
 

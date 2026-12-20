@@ -213,6 +213,9 @@ The Cloudflare API is mocked (verifies that deploy is actually run).
 
 ## pulse run
 
+- Missing, malformed or out-of-range max or timeout values exit 1 locally and identify the option
+- Max 1000 with timeout 299 is accepted on an empty queue
+
 - Claims an event and passes the envelope JSON to the child process's stdin
 - Acks if the child process exits 0
 - Retries if the child process exits non-zero

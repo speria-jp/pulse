@@ -54,6 +54,34 @@ describe("pulse run", () => {
     await rm(outFile, { force: true });
   });
 
+  it.each([
+    ["--max", "0"],
+    ["--max", "1001"],
+    ["--max", "10abc"],
+    ["--max", "-1"],
+    ["--timeout", "0"],
+    ["--timeout", "1.5"],
+    ["--timeout", "abc"],
+    ["--timeout", "300"],
+    ["--max"],
+    ["--timeout"],
+  ])("rejects %s %s locally", async (flag, ...values) => {
+    const result = await runCli(["run", flag, ...values, ...childCommand], {
+      env: { PULSE_CONFIG_DIR: config.configDir, OUT_FILE: outFile },
+    });
+    expect(result.code).toBe(1);
+    expect(server.requests).toHaveLength(0);
+    expect(result.stderr).toContain(flag);
+  });
+  it("accepts the maximum count and timeout", async () => {
+    server.setHandler(() => ({ body: [] }));
+    const result = await runCli(["run", "--max", "1000", "--timeout", "299", ...childCommand], {
+      env: { PULSE_CONFIG_DIR: config.configDir, OUT_FILE: outFile },
+    });
+    expect(result.code).toBe(0);
+    expect(server.requests).toHaveLength(1);
+  });
+
   it("claims an event, passes the envelope JSON to the child's stdin, and acks on exit 0", async () => {
     const event = { id: "evt_1", lease_id: "lease_1", source: "github" };
     server.setHandler((req) => {

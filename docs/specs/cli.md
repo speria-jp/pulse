@@ -412,8 +412,10 @@ Integrates lease, command execution, and ack for non-interactive consumers.
 pulse run --max 10 -- orca review
 ```
 
-- `--max <n>` — process at most n events, then exit (default 1)
-- `--timeout <seconds>` — per-event timeout for the child process (default 60)
+- `--max <n>` — process at most n events, then exit (1–1000, default 1)
+- `--timeout <seconds>` — per-event timeout for the child process (1–299, default 60)
+
+Both options require positive decimal integers. Missing or invalid values exit 1 before any API request.
 
 Basic behavior:
 
