@@ -650,7 +650,9 @@ export class InboxDO extends DurableObject<Env> {
 
   override async alarm(): Promise<void> {
     this.ensureSchema();
-    const cutoff = Date.now() - DEFAULTS.retention_seconds * 1000;
+    const now = Date.now();
+    this.recoverExpiredLeases(now);
+    const cutoff = now - DEFAULTS.retention_seconds * 1000;
 
     // Delete payloads explicitly instead of relying on the FK ON DELETE CASCADE,
     // so the cleanup does not depend on the SQLite foreign_keys pragma state.

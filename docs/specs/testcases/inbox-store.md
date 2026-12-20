@@ -61,7 +61,9 @@ Scope: the `InboxStore` implementation inside the Inbox Durable Object. Layer: u
 ## retention
 
 - A `pending` event past `retention_seconds` is deleted (both `events` and `event_payloads`)
-- A `leased` event is not eligible for retention deletion (evaluated only after the lease is resolved)
+- An active lease survives even past retention
+- The alarm recovers expired leases without polling, clearing lease fields and re-arming for fresh pending or dead-lettered events according to the attempt cap
+- Old expired leases below or at the cap are deleted with their payloads in that pass, leaving no alarm for an empty inbox
 - Retention deletion runs via the DO Alarm even with no incoming requests
 - The deletion count is observable (logs / counters)
 - An enqueue schedules the alarm when none is pending, and a later enqueue leaves the pending

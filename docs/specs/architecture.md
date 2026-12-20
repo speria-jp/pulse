@@ -266,7 +266,10 @@ decision is made after the lease is resolved). The number of deleted/rejected ev
 always be observable.
 
 Retention deletion runs periodically via a DO Alarm (it fires even without an incoming
-request). An enqueue schedules the alarm only when none is already pending. Rescheduling on every
+request). Each pass first recovers leases with `lease_expires_at <= now` as in §4.4,
+then uses the same timestamp to delete events with `received_at < now - retention_seconds`
+and their payloads, including events just recovered. Active leases survive. The alarm is
+re-armed only while events remain. An enqueue schedules the alarm only when none is already pending. Rescheduling on every
 enqueue would let a steady arrival rate push the deletion pass indefinitely into the future — a
 Durable Object has one alarm, so `setAlarm` replaces the pending one, and the inbox that most
 needs retention (the busy one) is exactly the inbox where it would never run.
