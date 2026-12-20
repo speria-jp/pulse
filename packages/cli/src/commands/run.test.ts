@@ -221,6 +221,8 @@ describe("pulse run", () => {
   it.each([
     { name: "object", body: grant(1) },
     { name: "invalid grant", body: [{}] },
+    { name: "malformed subject JSON", body: [{ ...grant(1), subject: "not-json" }] },
+    { name: "invalid subject shape", body: [{ ...grant(1), subject: '{"type":42}' }] },
     { name: "missing lease", body: [{ ...grant(1), lease_id: undefined }] },
     { name: "multiple grants", body: [grant(1), grant(2)] },
   ])("rejects $name before spawning", async ({ body }) => {

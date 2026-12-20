@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ResultAsync } from "neverthrow";
-import type { Envelope } from "./envelope.js";
+import { SubjectSchema, type Envelope } from "./envelope.js";
 import type { PulseError } from "./errors.js";
 import type { EventStatus } from "./constants.js";
 
@@ -31,7 +31,15 @@ export const LeasedEventSchema = z.strictObject({
   received_at: z.number().int(),
   status: z.literal("leased"),
   attempts: z.number().int().positive(),
-  subject: z.string(),
+  subject: z.string().refine((value) => {
+    let subject: unknown;
+    try {
+      subject = JSON.parse(value);
+    } catch {
+      return false;
+    }
+    return SubjectSchema.safeParse(subject).success;
+  }, "Expected a serialized envelope subject"),
   payload: z.unknown(),
   lease_id: z.string().min(1),
   lease_expires_at: z.number().int(),

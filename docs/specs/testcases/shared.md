@@ -37,4 +37,5 @@ Scope: the envelope / notification event zod schemas in `packages/shared`. Layer
 ## LeasedEventSchema
 
 - A complete grant with a null payload round-trips unchanged
+- The original serialized subject is preserved. Malformed JSON and JSON values that violate the envelope subject schema are rejected
 - Extra fields, a non-leased status, a missing payload or an empty lease ID fail validation

@@ -227,6 +227,7 @@ The Cloudflare API is mocked (verifies that deploy is actually run).
 - Diagnostics name the failed operation and report event ID without response bodies, payloads or credentials
 - Empty 204 responses to ack and retry succeed
 - A successful retry counts toward N and allows the next child to run
+- Malformed subject JSON or a decoded subject with an invalid shape exits 1 without spawning or reporting
 - Invalid or multiple grants and missing lease IDs exit 1 without spawning or reporting
 - Unknown top-level fields are discarded while opaque payloads reach stdin intact
 - A synchronous spawn failure (empty executable name) causes exactly one retry and no ack

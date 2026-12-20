@@ -139,7 +139,9 @@ Both claim routes return leased events with exactly these fields:
 - Nonempty strings `id`, `source_event_id` and `lease_id`, plus strings `source` and `event_type`
 - `received_at` and `lease_expires_at` as integer epoch milliseconds
 - `status` set to `leased` and `attempts` as a positive integer
-- `subject` as a serialized JSON string and `payload` as a required, untrusted JSON value (including null)
+- `subject` as a JSON string encoding a valid envelope subject (`events.md` §1).
+  Validation preserves the original string, including whitespace.
+- `payload` as a required, untrusted JSON value (including null)
 
 Leases up to N events matching `pending AND available_at <= now`, oldest first.
 
