@@ -427,6 +427,12 @@ Both options require positive decimal integers. Missing or invalid values exit 1
    failures. Stop successfully at the limit. Each claim observes the current queue,
    including new arrivals and retries whose delay has elapsed.
 
+A failed claim-next, ack or retry (including HTTP errors, connection failures and invalid
+JSON) stops the run immediately with exit 1. Diagnostics on stderr identify the operation
+and, for reports, the event ID. They omit response bodies, payloads and credentials.
+An uncertain ack is never followed by a compensating retry. Successful reports may have
+empty bodies. A successful retry does not make the run fail.
+
 ---
 
 ## 6. pulse next (low-level / debugging use)

@@ -263,6 +263,63 @@ describe("pulse run", () => {
     ]);
   });
 
+  describe.each(["claim-next", "ack", "retry"])("%s failures", (operation) => {
+    const status = operation === "claim-next" ? 401 : operation === "ack" ? 409 : 500;
+    it.each([
+      {
+        name: "HTTP error",
+        response: { status, body: { code: "internal", message: "private-marker test-credential" } },
+      },
+      { name: "disconnect", response: { disconnect: true } },
+      { name: "non-JSON error", response: { status: 500, body: "private-marker test-credential" } },
+      {
+        name: "malformed success",
+        response: { status: 200, body: "{private-marker test-credential" },
+      },
+    ])("stops immediately after $name", async ({ response }) => {
+      const pool = [{ ...grant(1), payload: "payload-marker" }, grant(2)];
+      server.setHandler((req) =>
+        req.path.endsWith("/" + operation) ? response : { body: pool.splice(0, 1) },
+      );
+      const result = await runCli(["run", "--max", "2", ...childCommand], {
+        env: {
+          PULSE_CONFIG_DIR: config.configDir,
+          OUT_FILE: outFile,
+          EXIT_CODE: operation === "retry" ? "3" : "0",
+        },
+      });
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain(operation);
+      expect(result.stderr).not.toMatch(/private-marker|payload-marker|test-credential|lease_1/);
+      const paths = server.requests.map((r) => r.path);
+      if (operation === "claim-next") {
+        expect(paths).toEqual(["/events/claim-next"]);
+        await expect(readFile(outFile)).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        expect(result.stderr).toContain("evt_1");
+        expect(paths).toEqual(["/events/claim-next", `/events/evt_1/${operation}`]);
+      }
+    });
+  });
+  it.each(["ack", "retry"])("accepts an empty 204 for %s", async (operation) => {
+    server.setHandler((req) =>
+      req.path === "/events/claim-next" ? { body: [grant(1)] } : { status: 204, body: "" },
+    );
+    const result = await runCli(["run", ...childCommand], {
+      env: {
+        PULSE_CONFIG_DIR: config.configDir,
+        OUT_FILE: outFile,
+        EXIT_CODE: operation === "retry" ? "3" : "0",
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(server.requests.map((r) => r.path)).toEqual([
+      "/events/claim-next",
+      `/events/evt_1/${operation}`,
+    ]);
+  });
+
   it("runs nothing and exits 0 when there are no pending events", async () => {
     server.setHandler((req) => {
       if (req.method === "POST" && req.path === "/events/claim-next") {

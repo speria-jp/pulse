@@ -1,9 +1,19 @@
 import { spawn } from "node:child_process";
 import { parseArgs } from "node:util";
-import type { ApiClient } from "../api-client.js";
+import { ResultAsync } from "neverthrow";
+import type { ApiClient, ApiResponse } from "../api-client.js";
 import type { Config } from "../config.js";
 import { z } from "zod";
 import { DEFAULTS, MAX_BATCH, LeasedEventSchema } from "@pulse/shared";
+
+const checked = async (request: Promise<ApiResponse>, label: string): Promise<unknown> => {
+  const result = await ResultAsync.fromPromise(request, () => "request failed");
+  if (result.isErr() || !result.value.ok) {
+    process.stderr.write(`error: ${label} failed\n`);
+    process.exit(1);
+  }
+  return result.value.data;
+};
 
 export const runCommand = async (
   api: ApiClient,
@@ -55,12 +65,8 @@ export const runCommand = async (
 
   const grants = z.array(z.object(LeasedEventSchema.shape)).max(1);
   for (let i = 0; i < maxEvents; i++) {
-    const res = await api.claimNext(1);
-    if (!res.ok) {
-      process.stderr.write("error: claim-next failed\n");
-      process.exit(1);
-    }
-    const parsed = grants.safeParse(res.data);
+    const data = await checked(api.claimNext(1), "claim-next");
+    const parsed = grants.safeParse(data);
     if (!parsed.success) {
       process.stderr.write("error: invalid claim-next response\n");
       process.exit(1);
@@ -87,9 +93,9 @@ export const runCommand = async (
     });
 
     if (exitCode === 0) {
-      await api.ack(event.id, event.lease_id);
+      await checked(api.ack(event.id, event.lease_id), `ack ${event.id}`);
     } else {
-      await api.retry(event.id, event.lease_id);
+      await checked(api.retry(event.id, event.lease_id), `retry ${event.id}`);
     }
   }
 };
