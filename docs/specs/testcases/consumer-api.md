@@ -43,6 +43,7 @@ picks which inbox the stub addresses, so the separation rests on the router call
 
 ## claim / claimNext / ack / retry
 
+- A direct claim during retry backoff returns 409 `lease_conflict`
 - A successful claim returns the envelope and lease information
 - Claiming an already-leased event returns 409
 - claimNext leases up to N events in oldest-first order and returns them

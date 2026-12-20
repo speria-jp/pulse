@@ -20,6 +20,8 @@ Scope: the `InboxStore` implementation inside the Inbox Durable Object. Layer: u
 ## lease (claim / claimNext)
 
 - `claim(eventId)` transitions the event to `leased` and sets `lease_id` and `lease_expires_at`
+- A direct claim during retry backoff returns `lease_conflict` without changing status, attempts, availability or lease fields
+- A direct claim at the retry deadline succeeds and increments attempts, including for zero delay
 - The claim response includes the envelope (with payload) and lease information
 - `claim(eventId)` on an event that is not `pending` results in a conflict error
 - `claimNext` leases up to N `pending AND available_at <= now` events, oldest first

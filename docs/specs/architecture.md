@@ -199,7 +199,7 @@ webhook that reached some inboxes and not others writes only the missing copies 
 Lease acquisition is split into two operations.
 
 - `claim(eventId)`: Leases by specifying an ID. Used by an agent that received a
-  notification via listen. Returns a conflict error if the target is not `pending`.
+  notification via listen. Requires `pending AND available_at <= now`. A pending event still in backoff returns a conflict without changing the row.
 - `claimNext(options)`: Leases up to N events matching `pending AND available_at <= now`,
   oldest first. Used by `pulse run` / `pulse next`.
 

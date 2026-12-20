@@ -140,8 +140,7 @@ Leases up to N events matching `pending AND available_at <= now`, oldest first.
 
 ### POST /events/{id}/claim — claim
 
-Leases an event by ID. Returns 409 `lease_conflict` if the target is not pending, or 404 if it
-does not exist.
+Leases an event by ID. Returns 409 `lease_conflict` if the target is not pending or `available_at > now`. The event is eligible at the deadline. Missing IDs return 404.
 
 - body: `{ "lease_duration_seconds"?: number }` (1-3600; defaults to 300). The upper bound
   matters because retention never deletes a leased event, so an unbounded lease would pin an event

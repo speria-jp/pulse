@@ -304,6 +304,20 @@ describe("claim (POST /events/:id/claim)", () => {
     expect(body.code).toBe("lease_conflict");
   });
 
+  it("returns 409 when claiming during retry backoff", async () => {
+    const now = Date.now();
+    const { event_id: id } = await stub.enqueue(
+      makeEnvelope({ source_event_id: "claim-backoff" }),
+      now,
+    );
+    const first = asClaim(await stub.claim(id, { now }));
+    if (!first.ok) throw new Error("initial claim failed");
+    expect((await stub.retry(id, first.value.lease_id, 60, now)).ok).toBe(true);
+    const res = await authedFetch(app, "POST", `/events/${id}/claim`, { body: {} });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "lease_conflict" });
+  });
+
   it("returns 404 when claiming a nonexistent event ID", async () => {
     const res = await authedFetch(app, "POST", "/events/evt_nonexistent/claim", { body: {} });
     expect(res.status).toBe(404);

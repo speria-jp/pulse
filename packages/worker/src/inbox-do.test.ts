@@ -139,6 +139,36 @@ describe("listAvailable", () => {
 // --- claim ---
 
 describe("claim", () => {
+  it.each([60, 0])("honors a %i-second retry delay through the exact deadline", async (delay) => {
+    const stub = getStub();
+    const { event_id: id } = await stub.enqueue(makeEnvelope(), NOW);
+    const first = asClaim(await stub.claim(id, { now: NOW }));
+    if (!first.ok) throw new Error("initial claim failed");
+    expect((await stub.retry(id, first.value.lease_id, delay, NOW)).ok).toBe(true);
+    const deadline = NOW + delay * 1000;
+    if (delay > 0) {
+      const snapshot = () =>
+        runInDurableObject(stub, (_, state) =>
+          state.storage.sql
+            .exec(
+              "SELECT status, attempts, available_at, lease_id, lease_expires_at FROM events WHERE id = ?",
+              id,
+            )
+            .one(),
+        );
+      const before = await snapshot();
+      expect(await stub.claim(id, { now: deadline - 1 })).toMatchObject({
+        ok: false,
+        error: { code: "lease_conflict" },
+      });
+      expect(await snapshot()).toEqual(before);
+    }
+    expect(await stub.claim(id, { now: deadline })).toMatchObject({
+      ok: true,
+      value: { attempts: 2 },
+    });
+  });
+
   it("claim sets status to leased with lease_id and lease_expires_at", async () => {
     const stub = getStub();
     await stub.enqueue(makeEnvelope(), NOW);

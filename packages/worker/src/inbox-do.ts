@@ -198,7 +198,9 @@ export class InboxDO extends DurableObject<Env> {
 
     this.recoverExpiredLeases(now);
 
-    const rows = this.sql.exec("SELECT id, status FROM events WHERE id = ?", eventId).toArray();
+    const rows = this.sql
+      .exec("SELECT id, status, available_at FROM events WHERE id = ?", eventId)
+      .toArray();
 
     if (rows.length === 0) {
       return { ok: false, error: { code: "not_found", message: `event ${eventId} not found` } };
@@ -211,6 +213,15 @@ export class InboxDO extends DurableObject<Env> {
           code: "lease_conflict",
           message: `event ${eventId} is ${rows[0]!.status as string}, not pending`,
         },
+      };
+    }
+
+    const availableAt = rows[0]!.available_at;
+    if (typeof availableAt !== "number") throw new Error("invalid available_at");
+    if (availableAt > now) {
+      return {
+        ok: false,
+        error: { code: "lease_conflict", message: `event ${eventId} is not yet available` },
       };
     }
 
