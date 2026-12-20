@@ -29,6 +29,7 @@ export type MockRequest = {
 };
 
 export type MockResponse = {
+  disconnect?: boolean;
   status?: number;
   /** Serialized as JSON unless it is already a string */
   body?: unknown;
@@ -68,6 +69,10 @@ export const startMockServer = async (
       };
       requests.push(mockReq);
       void Promise.resolve(current(mockReq)).then((mockRes) => {
+        if (mockRes.disconnect) {
+          res.destroy();
+          return;
+        }
         const body =
           typeof mockRes.body === "string" ? mockRes.body : JSON.stringify(mockRes.body ?? {});
         res.writeHead(mockRes.status ?? 200, {

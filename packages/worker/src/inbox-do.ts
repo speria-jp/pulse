@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULTS } from "@pulse/shared";
-import type { Envelope, EventStatus, GithubOwnerType } from "@pulse/shared";
+import type { Envelope, LeasedEvent, EventStatus, GithubOwnerType } from "@pulse/shared";
 import { timingSafeEqual } from "./auth.js";
 
 const INIT_SQL = `
@@ -58,19 +58,7 @@ export type AvailableEvent = {
   subject: string;
 };
 
-export type LeasedEvent = {
-  id: string;
-  source: string;
-  source_event_id: string;
-  event_type: string;
-  received_at: number;
-  status: "leased";
-  attempts: number;
-  subject: string;
-  payload: unknown;
-  lease_id: string;
-  lease_expires_at: number;
-};
+export type { LeasedEvent } from "@pulse/shared";
 
 export type PeekEvent = {
   id: string;
@@ -198,7 +186,9 @@ export class InboxDO extends DurableObject<Env> {
 
     this.recoverExpiredLeases(now);
 
-    const rows = this.sql.exec("SELECT id, status FROM events WHERE id = ?", eventId).toArray();
+    const rows = this.sql
+      .exec("SELECT id, status, available_at FROM events WHERE id = ?", eventId)
+      .toArray();
 
     if (rows.length === 0) {
       return { ok: false, error: { code: "not_found", message: `event ${eventId} not found` } };
@@ -211,6 +201,15 @@ export class InboxDO extends DurableObject<Env> {
           code: "lease_conflict",
           message: `event ${eventId} is ${rows[0]!.status as string}, not pending`,
         },
+      };
+    }
+
+    const availableAt = rows[0]!.available_at;
+    if (typeof availableAt !== "number") throw new Error("invalid available_at");
+    if (availableAt > now) {
+      return {
+        ok: false,
+        error: { code: "lease_conflict", message: `event ${eventId} is not yet available` },
       };
     }
 
@@ -639,7 +638,9 @@ export class InboxDO extends DurableObject<Env> {
 
   override async alarm(): Promise<void> {
     this.ensureSchema();
-    const cutoff = Date.now() - DEFAULTS.retention_seconds * 1000;
+    const now = Date.now();
+    this.recoverExpiredLeases(now);
+    const cutoff = now - DEFAULTS.retention_seconds * 1000;
 
     // Delete payloads explicitly instead of relying on the FK ON DELETE CASCADE,
     // so the cleanup does not depend on the SQLite foreign_keys pragma state.

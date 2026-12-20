@@ -31,6 +31,7 @@ export type {
   PeekOptions,
   InboxStore,
 } from "./inbox-store.js";
+export { LeasedEventSchema } from "./inbox-store.js";
 export type {
   ApiErrorResponse,
   ClaimRequest,

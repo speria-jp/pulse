@@ -213,13 +213,25 @@ The Cloudflare API is mocked (verifies that deploy is actually run).
 
 ## pulse run
 
+- Missing, malformed or out-of-range max or timeout values exit 1 locally and identify the option
+- Max 1000 with timeout 299 is accepted on an empty queue
+
 - Claims an event and passes the envelope JSON to the child process's stdin
 - Acks if the child process exits 0
 - Retries if the child process exits non-zero
 - Kills and retries if the child process times out
 - Rejects with an error before running if the command timeout is set to at least the
   lease duration
-- Processes at most N events with `--max N`, then exits
+- Claims one event at a time, waiting for each report, and stops after N children or the first empty response
+- HTTP errors, disconnects and invalid JSON on claim-next, ack or retry exit 1 without another request or child, including no retry after a failed ack
+- Diagnostics name the failed operation and report event ID without response bodies, payloads or credentials
+- Empty 204 responses to ack and retry succeed
+- A successful retry counts toward N and allows the next child to run
+- Malformed subject JSON or a decoded subject with an invalid shape exits 1 without spawning or reporting
+- Invalid or multiple grants and missing lease IDs exit 1 without spawning or reporting
+- Unknown top-level fields are discarded while opaque payloads reach stdin intact
+- A synchronous spawn failure (empty executable name) causes exactly one retry and no ack
+- A closed stdin during a large write, missing executable or timeout handled with exit 0 each cause exactly one retry
 - If there are no pending events, does nothing and exits 0
 
 ## pulse next

@@ -1,8 +1,19 @@
 import { spawn } from "node:child_process";
 import { parseArgs } from "node:util";
-import type { ApiClient } from "../api-client.js";
+import { ResultAsync } from "neverthrow";
+import type { ApiClient, ApiResponse } from "../api-client.js";
 import type { Config } from "../config.js";
-import { DEFAULTS } from "@pulse/shared";
+import { z } from "zod";
+import { DEFAULTS, MAX_BATCH, LeasedEventSchema } from "@pulse/shared";
+
+const checked = async (request: Promise<ApiResponse>, label: string): Promise<unknown> => {
+  const result = await ResultAsync.fromPromise(request, () => "request failed");
+  if (result.isErr() || !result.value.ok) {
+    process.stderr.write(`error: ${label} failed\n`);
+    process.exit(1);
+  }
+  return result.value.data;
+};
 
 export const runCommand = async (
   api: ApiClient,
@@ -30,54 +41,68 @@ export const runCommand = async (
     process.exit(1);
   }
 
-  const maxEvents = parseInt(values.max as string, 10);
-  const timeoutSeconds = parseInt(values.timeout as string, 10);
-
-  // Validate timeout < lease duration at startup
-  if (timeoutSeconds >= DEFAULTS.lease_duration_seconds) {
+  const decimal = z
+    .string()
+    .regex(/^[0-9]+$/)
+    .transform(Number)
+    .pipe(z.number().int().positive());
+  const max = decimal.pipe(z.number().max(MAX_BATCH)).safeParse(values.max);
+  if (!max.success) {
+    process.stderr.write(`error: --max must be a positive decimal integer up to ${MAX_BATCH}\n`);
+    process.exit(1);
+  }
+  const timeout = decimal
+    .pipe(z.number().lt(DEFAULTS.lease_duration_seconds))
+    .safeParse(values.timeout);
+  if (!timeout.success) {
     process.stderr.write(
-      `error: timeout (${timeoutSeconds}s) must be shorter than lease duration (${DEFAULTS.lease_duration_seconds}s)\n`,
+      `error: --timeout must be a positive decimal integer and must be shorter than lease duration (${DEFAULTS.lease_duration_seconds}s)\n`,
     );
     process.exit(1);
   }
+  const maxEvents = max.data;
+  const timeoutSeconds = timeout.data;
 
-  const res = await api.claimNext(maxEvents);
-
-  if (!res.ok) {
-    process.stderr.write(`error: ${res.error.message}\n`);
-    process.exit(1);
-  }
-
-  const events = res.data as Array<{
-    id: string;
-    lease_id: string;
-    [key: string]: unknown;
-  }>;
-
-  if (events.length === 0) {
-    process.exit(0);
-  }
-
-  for (const event of events) {
+  const grants = z.array(z.object(LeasedEventSchema.shape)).max(1);
+  for (let i = 0; i < maxEvents; i++) {
+    const data = await checked(api.claimNext(1), "claim-next");
+    const parsed = grants.safeParse(data);
+    if (!parsed.success) {
+      process.stderr.write("error: invalid claim-next response\n");
+      process.exit(1);
+    }
+    const [event] = parsed.data;
+    if (!event) return;
     const envelopeJson = JSON.stringify(event);
 
     const exitCode = await new Promise<number>((resolve) => {
-      const child = spawn(commandArgs[0]!, commandArgs.slice(1), {
-        stdio: ["pipe", "inherit", "inherit"],
-        timeout: timeoutSeconds * 1000,
+      let child;
+      try {
+        child = spawn(commandArgs[0]!, commandArgs.slice(1), {
+          stdio: ["pipe", "inherit", "inherit"],
+          timeout: timeoutSeconds * 1000,
+        });
+      } catch {
+        // Invalid spawn arguments throw before a child can emit error or close.
+        resolve(1);
+        return;
+      }
+
+      let failed = false;
+      child.on("error", () => {
+        failed = true;
       });
-
-      child.stdin.write(envelopeJson);
-      child.stdin.end();
-
-      child.on("close", (code) => resolve(code ?? 1));
-      child.on("error", () => resolve(1));
+      child.stdin.on("error", () => {
+        failed = true;
+      });
+      child.once("close", (code) => resolve(failed || child.killed ? 1 : (code ?? 1)));
+      child.stdin.end(envelopeJson);
     });
 
     if (exitCode === 0) {
-      await api.ack(event.id, event.lease_id);
+      await checked(api.ack(event.id, event.lease_id), `ack ${event.id}`);
     } else {
-      await api.retry(event.id, event.lease_id);
+      await checked(api.retry(event.id, event.lease_id), `retry ${event.id}`);
     }
   }
 };

@@ -412,18 +412,26 @@ Integrates lease, command execution, and ack for non-interactive consumers.
 pulse run --max 10 -- orca review
 ```
 
-- `--max <n>` — process at most n events, then exit (default 1)
-- `--timeout <seconds>` — per-event timeout for the child process (default 60)
+- `--max <n>` — process at most n events, then exit (1–1000, default 1)
+- `--timeout <seconds>` — per-event timeout for the child process (1–299, default 60)
 
-Basic behavior:
+Both options require positive decimal integers. Missing or invalid values exit 1 before any API request.
 
-1. Lease an event
-2. Pass the envelope as JSON to the child process
-3. ack on exit code 0
-4. retry on nonzero exit, timeout, or abnormal termination
-5. Verifies at startup that `--timeout` is shorter than the lease duration (300 seconds;
-   configurations that don't satisfy this are an error). Leases are not extended while the
-   command runs
+1. Request one event with `claim-next` (`max: 1`). Stop successfully on an empty queue.
+   Reject malformed or multiple grants with exit 1 before spawning or reporting.
+2. Pass the documented leased event fields as JSON on stdin, preserving the opaque payload
+   and discarding unknown top-level fields. Leases are not extended during execution.
+3. Await child termination. Ack a normal zero exit. Retry on a nonzero exit, signal,
+   spawn or stdin error, or timeout (even if the child handles SIGTERM and exits zero).
+4. Await the report before claiming again. Every child counts toward `--max`, including
+   failures. Stop successfully at the limit. Each claim observes the current queue,
+   including new arrivals and retries whose delay has elapsed.
+
+A failed claim-next, ack or retry (including HTTP errors, connection failures and invalid
+JSON) stops the run immediately with exit 1. Diagnostics on stderr identify the operation
+and, for reports, the event ID. They omit response bodies, payloads and credentials.
+An uncertain ack is never followed by a compensating retry. Successful reports may have
+empty bodies. A successful retry does not make the run fail.
 
 ---
 

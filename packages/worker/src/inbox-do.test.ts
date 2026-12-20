@@ -139,6 +139,36 @@ describe("listAvailable", () => {
 // --- claim ---
 
 describe("claim", () => {
+  it.each([60, 0])("honors a %i-second retry delay through the exact deadline", async (delay) => {
+    const stub = getStub();
+    const { event_id: id } = await stub.enqueue(makeEnvelope(), NOW);
+    const first = asClaim(await stub.claim(id, { now: NOW }));
+    if (!first.ok) throw new Error("initial claim failed");
+    expect((await stub.retry(id, first.value.lease_id, delay, NOW)).ok).toBe(true);
+    const deadline = NOW + delay * 1000;
+    if (delay > 0) {
+      const snapshot = () =>
+        runInDurableObject(stub, (_, state) =>
+          state.storage.sql
+            .exec(
+              "SELECT status, attempts, available_at, lease_id, lease_expires_at FROM events WHERE id = ?",
+              id,
+            )
+            .one(),
+        );
+      const before = await snapshot();
+      expect(await stub.claim(id, { now: deadline - 1 })).toMatchObject({
+        ok: false,
+        error: { code: "lease_conflict" },
+      });
+      expect(await snapshot()).toEqual(before);
+    }
+    expect(await stub.claim(id, { now: deadline })).toMatchObject({
+      ok: true,
+      value: { attempts: 2 },
+    });
+  });
+
   it("claim sets status to leased with lease_id and lease_expires_at", async () => {
     const stub = getStub();
     await stub.enqueue(makeEnvelope(), NOW);
@@ -651,7 +681,54 @@ describe("getEvent", () => {
 // an injected timestamp beyond retention_seconds in the past.
 const oldTimestamp = () => Date.now() - DEFAULTS.retention_seconds * 1000 - 60_000;
 
+const grantExpiredLease = async (
+  stub: DurableObjectStub<InboxDO>,
+  start: number,
+  grants: number,
+) => {
+  const { event_id: id } = await stub.enqueue(makeEnvelope(), start);
+  for (let i = 0; i < grants; i++) {
+    expect((await stub.claim(id, { now: start + i * 1000, lease_duration_seconds: 1 })).ok).toBe(
+      true,
+    );
+  }
+  return id;
+};
+
 describe("retention", () => {
+  it.each([1, DEFAULTS.max_attempts])(
+    "deletes expired old leases after %i grants without polling",
+    async (grants) => {
+      const stub = getStub();
+      const id = await grantExpiredLease(stub, oldTimestamp(), grants);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await stub.getEvent(id)).toBeNull();
+      expect(
+        await runInDurableObject(
+          stub,
+          (_, state) => state.storage.sql.exec("SELECT COUNT(*) AS n FROM event_payloads").one().n,
+        ),
+      ).toBe(0);
+      expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).toBeNull();
+    },
+  );
+  it.each([
+    [1, "pending"],
+    [DEFAULTS.max_attempts, "dead_lettered"],
+  ] as const)("recovers fresh expired leases after %i grants to %s", async (grants, status) => {
+    const stub = getStub();
+    const id = await grantExpiredLease(stub, Date.now() - 60000, grants);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(
+      await runInDurableObject(stub, (_, state) =>
+        state.storage.sql
+          .exec("SELECT status, lease_id, lease_expires_at FROM events WHERE id = ?", id)
+          .one(),
+      ),
+    ).toEqual({ status, lease_id: null, lease_expires_at: null });
+    expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).not.toBeNull();
+  });
+
   it("deletes pending events past retention_seconds from both events and event_payloads", async () => {
     const stub = getStub();
     await stub.enqueue(makeEnvelope({ source_event_id: "ret-old" }), oldTimestamp());
