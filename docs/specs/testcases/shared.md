@@ -33,3 +33,8 @@ Scope: the envelope / notification event zod schemas in `packages/shared`. Layer
 - An inbox name that the consumer API would reject is rejected here too: the routing key and the
   `?inbox=` parameter share one schema, so a name cannot be deployable but unreadable
   (`..`, `a/b`, `hello world`, a leading `-`, over 64 characters)
+
+## LeasedEventSchema
+
+- A complete grant with a null payload round-trips unchanged
+- Extra fields, a non-leased status, a missing payload or an empty lease ID fail validation

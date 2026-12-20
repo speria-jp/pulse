@@ -132,6 +132,15 @@ an unbounded limit is what `max` exists to prevent (§3), so the lookup has to b
 It returns metadata only, like peek: the payload is delivered by `claim` / `claim-next`, once a
 consumer has taken responsibility for the event (`security.md` §2).
 
+### POST /events/claim-next — claimNext
+
+Both claim routes return leased events with exactly these fields:
+
+- Nonempty strings `id`, `source_event_id` and `lease_id`, plus strings `source` and `event_type`
+- `received_at` and `lease_expires_at` as integer epoch milliseconds
+- `status` set to `leased` and `attempts` as a positive integer
+- `subject` as a serialized JSON string and `payload` as a required, untrusted JSON value (including null)
+
 Leases up to N events matching `pending AND available_at <= now`, oldest first.
 
 - body: `{ "max"?: number, "lease_duration_seconds"?: number }` (`max` 1-1000;

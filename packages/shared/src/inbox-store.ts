@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { ResultAsync } from "neverthrow";
 import type { Envelope } from "./envelope.js";
 import type { PulseError } from "./errors.js";
@@ -22,19 +23,20 @@ export type AvailableEvent = {
   subject: string;
 };
 
-export type LeasedEvent = {
-  id: string;
-  source: string;
-  source_event_id: string;
-  event_type: string;
-  received_at: number;
-  status: "leased";
-  attempts: number;
-  subject: string;
-  payload: unknown;
-  lease_id: string;
-  lease_expires_at: number;
-};
+export const LeasedEventSchema = z.strictObject({
+  id: z.string().min(1),
+  source: z.string(),
+  source_event_id: z.string().min(1),
+  event_type: z.string(),
+  received_at: z.number().int(),
+  status: z.literal("leased"),
+  attempts: z.number().int().positive(),
+  subject: z.string(),
+  payload: z.unknown(),
+  lease_id: z.string().min(1),
+  lease_expires_at: z.number().int(),
+});
+export type LeasedEvent = z.infer<typeof LeasedEventSchema>;
 
 export type PeekEvent = {
   id: string;

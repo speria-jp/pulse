@@ -11,7 +11,7 @@ import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { Hono } from "hono";
 import type { InboxDO, DOResult, LeasedEvent } from "./inbox-do.js";
-import type { Envelope } from "@pulse/shared";
+import { LeasedEventSchema, type Envelope } from "@pulse/shared";
 import { createConsumerApiRouter } from "./consumer-api.js";
 import { consumerAuthMiddleware } from "./consumer-auth.js";
 import { createErrorHandler } from "./error-handler.js";
@@ -282,7 +282,7 @@ describe("claim (POST /events/:id/claim)", () => {
 
     const res = await authedFetch(app, "POST", `/events/${eventId}/claim`, { body: {} });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as Record<string, unknown>;
+    const body = LeasedEventSchema.parse(await res.json());
     expect(body.lease_id).toBeDefined();
     expect(body.lease_expires_at).toBeDefined();
     expect(body.status).toBe("leased");
@@ -354,8 +354,8 @@ describe("claimNext (POST /events/claim-next)", () => {
 
     const res = await authedFetch(app, "POST", "/events/claim-next", { body: { max: 2 } });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as Record<string, unknown>[];
-    expect(body.length).toBeLessThanOrEqual(2);
+    const body = LeasedEventSchema.array().parse(await res.json());
+    expect(body).toHaveLength(2);
     for (const ev of body) {
       expect(ev.lease_id).toBeDefined();
       expect(ev.status).toBe("leased");

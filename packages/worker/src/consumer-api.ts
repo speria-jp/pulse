@@ -16,6 +16,8 @@ import type { ZodError } from "zod";
 import type { InboxDO, DOResult } from "./inbox-do.js";
 import {
   ClaimRequestSchema,
+  LeasedEventSchema,
+  type LeasedEvent,
   ClaimNextRequestSchema,
   RetryRequestSchema,
   ListAvailableRequestSchema,
@@ -294,7 +296,7 @@ export const createConsumerApiRouter = (inboxName = "default"): Hono<{ Bindings:
       max: parsed.data.max,
       lease_duration_seconds: parsed.data.lease_duration_seconds,
     });
-    return c.json(events);
+    return c.json(LeasedEventSchema.array().parse(events));
   });
 
   // POST /events/:id/claim — claim
@@ -312,10 +314,12 @@ export const createConsumerApiRouter = (inboxName = "default"): Hono<{ Bindings:
       return inboxErrorResponse(c, inbox);
     }
     const stub = inbox.stub;
-    const result = await stub.claim(eventId, {
+    const result = (await stub.claim(eventId, {
       lease_duration_seconds: parsed.data.lease_duration_seconds,
-    });
-    return doResultToResponse(c, result);
+    })) as DOResult<LeasedEvent>;
+    return result.ok
+      ? c.json(LeasedEventSchema.parse(result.value))
+      : doResultToResponse(c, result);
   });
 
   // POST /events/:id/ack — ack

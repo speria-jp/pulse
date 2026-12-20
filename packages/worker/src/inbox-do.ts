@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULTS } from "@pulse/shared";
-import type { Envelope, EventStatus, GithubOwnerType } from "@pulse/shared";
+import type { Envelope, LeasedEvent, EventStatus, GithubOwnerType } from "@pulse/shared";
 import { timingSafeEqual } from "./auth.js";
 
 const INIT_SQL = `
@@ -58,19 +58,7 @@ export type AvailableEvent = {
   subject: string;
 };
 
-export type LeasedEvent = {
-  id: string;
-  source: string;
-  source_event_id: string;
-  event_type: string;
-  received_at: number;
-  status: "leased";
-  attempts: number;
-  subject: string;
-  payload: unknown;
-  lease_id: string;
-  lease_expires_at: number;
-};
+export type { LeasedEvent } from "@pulse/shared";
 
 export type PeekEvent = {
   id: string;
