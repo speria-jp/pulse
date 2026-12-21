@@ -9,6 +9,7 @@
 import { parseArgs } from "node:util";
 import {
   INBOX_NAME_PATTERN,
+  inboxRetentionSeconds,
   RoutingConfigSchema,
   type RoutingConfig,
   type SubscribeRule,
@@ -78,6 +79,7 @@ const inboxList = async (api: ApiClient, config: Config): Promise<void> => {
         counts,
         total,
         ...(subscribe !== undefined ? { subscribe } : {}),
+        retention_seconds: inboxRetentionSeconds(config.routing, name),
       }) + "\n",
     );
   }
@@ -247,7 +249,7 @@ const inboxUpdate = async (args: string[]): Promise<void> => {
     process.exit(1);
   }
 
-  routing.inboxes[name] = { subscribe: rules };
+  routing.inboxes[name] = { ...routing.inboxes[name]!, subscribe: rules };
   process.stderr.write(`Updating subscribe rules for inbox '${name}'\n`);
   await applyRouting(profileName, config, routing, noDeploy);
 };

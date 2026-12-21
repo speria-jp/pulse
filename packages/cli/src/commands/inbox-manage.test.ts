@@ -201,6 +201,34 @@ describe("pulse inbox create / update / delete", () => {
     expect(scriptUploads(server)).toHaveLength(1);
   });
 
+  it("update keeps the inbox's retention_seconds", async () => {
+    config = await makeConfigDir(
+      "pulse-inbox",
+      profileConfig(server.url, {
+        inboxes: {
+          "ci-watch": {
+            subscribe: [{ source: "github", event_types: ["push.*"] }],
+            retention_seconds: 259200,
+          },
+        },
+      }),
+    );
+
+    const result = await runCli(
+      ["inbox", "update", "ci-watch", "--subscribe", "github:workflow_run.*", "--no-deploy"],
+      { env: manageEnv(server, config.configDir) },
+    );
+
+    expect(result.code).toBe(0);
+    const routing = (await readRouting(config.configDir)) as {
+      inboxes: Record<string, unknown>;
+    };
+    expect(routing.inboxes["ci-watch"]).toEqual({
+      subscribe: [{ source: "github", event_types: ["workflow_run.*"] }],
+      retention_seconds: 259200,
+    });
+  });
+
   it("update errors for a missing name and suggests create", async () => {
     config = await makeConfigDir("pulse-inbox", profileConfig(server.url, EXISTING_ROUTING));
 

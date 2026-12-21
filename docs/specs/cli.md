@@ -44,7 +44,8 @@ delivered events.
   "github_owner": "octocat",            // GitHub login expected to own the App (§2.3, security.md §5.1)
   "routing": {                          // routing configuration (optional. architecture.md §3.1)
     "inboxes": {
-      "default": { "subscribe": [{ "source": "github", "event_types": ["*"] }] }
+      "default": { "subscribe": [{ "source": "github", "event_types": ["*"] }] },
+      "ci-watch": { "subscribe": [{ "source": "github", "event_types": ["push.*"] }], "retention_seconds": 259200 }
     }
   }
 }
@@ -54,6 +55,9 @@ delivered events.
 `pulse deploy` inject it into the Worker as a plain text binding. If omitted, the default is
 "the `default` inbox subscribes to all events". Configuration changes take effect via
 `pulse deploy`.
+
+An inbox may omit `subscribe`; commands that rewrite the profile (`pulse inbox create` /
+`update` / `delete`) write it back as `"subscribe": []`, which means the same.
 
 `endpoint` must be an `https:` URL, or an `http:` URL whose host is loopback
 (`localhost`, `127.0.0.1`, `[::1]`). Every request to it carries the consumer credential or the
@@ -357,8 +361,9 @@ pulse inbox peek --max 10
 ```
 
 - `list`: for **every inbox** declared in the routing configuration, shows the subscribe
-  rules and counts (pending / leased / dead letter) as one line of JSONL per inbox. If
-  routing is not configured, shows only the selected inbox (default `default`).
+  rules, the effective `retention_seconds` and counts (pending / leased / dead letter) as one
+  line of JSONL per inbox. If routing is not configured, shows only the selected inbox (default
+  `default`).
 - `peek`: looks at events without leasing them.
 
 ### 4.2 Management (create / update / delete)
@@ -379,8 +384,10 @@ pulse inbox delete ci-watch
 - `create` requires `--subscribe` (an implicitly all-subscribing inbox is prone to
   accidental fan-out duplication). `create` on an existing name is an error (tells the user
   to use `update`)
-- `update` **replaces** the subscribe rules. An error on a nonexistent name (tells the user
-  to use `create`)
+- `update` **replaces** the subscribe rules and keeps the inbox's other settings
+  (`retention_seconds`). An error on a nonexistent name (tells the user to use `create`)
+- Inbox settings other than subscribe rules are edited in the profile config directly and
+  applied with `pulse deploy`
 - `delete` only removes the inbox from the routing; it does not delete events already stored
   server-side. Tells the user that inflow stops and remaining events will naturally expire
   via retention (there is no immediate server-side purge)
