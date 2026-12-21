@@ -25,8 +25,10 @@ pnpm fmt          # oxfmt .
 pnpm build        # the Worker bundle, then the CLI
 ```
 
-Deploy with `npx tsx packages/cli/src/index.ts deploy`. Running wrangler directly picks the
-wrong Worker name and breaks the deployment.
+Deploy with `pnpm build && npx tsx packages/cli/src/index.ts deploy`. The CLI uploads the
+prebuilt bundle at `packages/cli/assets/worker.js`, not the Worker source, so skipping the build
+deploys whatever Worker was last built. Running wrangler directly picks the wrong Worker name and
+breaks the deployment.
 
 ## Documentation
 
