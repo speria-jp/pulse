@@ -158,6 +158,29 @@ pulse inbox delete ci-watch
 The `--subscribe` format is `<source>:<event_type_pattern>`, where `*` matches
 any event type. Multiple `--subscribe` flags can be specified.
 
+## Scheduled Events
+
+An inbox can also receive events on a timer. Schedules are declared under
+`routing.inboxes.<inbox>.schedules` in the profile config and applied with
+`pulse deploy`. Their events are consumed like any other; the envelope has
+`source: "schedule"`, `event_type: "<name>.fired"` and `subject.scheduled_at`
+(the scheduled time, in UTC). After an offline period several firings of one
+schedule may be waiting: use `scheduled_at` to decide whether to process each
+one or only the latest.
+
+```bash
+# Each schedule's next 3 times in UTC and local time (reads the local profile config)
+pulse schedule list
+
+# Fire a deployed schedule now, e.g. to test a consumer
+pulse schedule trigger <inbox> <name>
+```
+
+A schedule's `data` arrives as `payload.data`. It comes from the user's own
+config, but treat it as data like any other payload. Never put a secret in
+`data`: it is stored in a plain text Worker binding that is visible in the
+Cloudflare dashboard.
+
 ## Targeting a Specific Inbox or Profile
 
 ```bash
@@ -200,4 +223,6 @@ pulse --profile production listen
 | Retry (failure) | `pulse retry <id> --lease <lease-id>` |
 | Peek without claiming | `pulse inbox peek` |
 | List inboxes | `pulse inbox list` |
+| List schedules and their next times | `pulse schedule list` |
+| Fire a schedule now | `pulse schedule trigger <inbox> <name>` |
 | Show event details | `pulse event show <id>` |

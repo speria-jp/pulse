@@ -180,6 +180,18 @@ export const dueSchedules = (config: RoutingConfig | undefined, now: number): Du
 };
 
 /**
+ * The next `count` scheduled times strictly after `after`, as epoch milliseconds, for
+ * `pulse schedule list` (cli.md §4.4). Evaluated through `cronOf` like the Worker's
+ * firing, so what the CLI shows is what the Worker fires. Takes the schedule rather
+ * than its `cron` because the evaluation depends on `timezone` once more zones are
+ * supported. Fewer than `count` only if croner's search finds no more.
+ */
+export const nextScheduledTimes = (schedule: Schedule, after: number, count: number): number[] =>
+  cronOf(schedule.cron)
+    .nextRuns(count, new Date(after))
+    .map((run) => run.getTime());
+
+/**
  * A declared schedule, or undefined. `Object.hasOwn` at both levels: the names come
  * from a URL, and `inboxes["constructor"]` is truthy on any plain object.
  */

@@ -160,6 +160,39 @@ works too — apply it with `pulse deploy`.
 Consumers pulling from one inbox compete for its events, so keep them interchangeable. If two
 jobs need the same event, give them two inboxes.
 
+## Scheduled events
+
+An inbox can also receive events on a timer: a weekly report, a monthly cleanup. Declare the
+schedule on the inbox in your profile config and apply it with `pulse deploy`:
+
+```jsonc
+{
+  "routing": {
+    "inboxes": {
+      "routine": {
+        "schedules": {
+          // every Monday at 00:00 UTC, which is 09:00 in Asia/Tokyo
+          "weekly_report": { "cron": "0 0 * * 1", "timezone": "UTC", "data": { "prompt": "Summarize last week's merged PRs" } }
+        }
+      }
+    }
+  }
+}
+```
+
+`cron` is evaluated in UTC, and `timezone` must say so. Each firing is stored in the inbox as an
+event from the `schedule` source, so it waits there while your machine is asleep and is processed
+like any other event (`pulse run --inbox routine -- ./weekly-report.sh`).
+
+```bash
+pulse schedule list                           # each schedule's next 3 times, in UTC and in local time
+pulse schedule trigger routine weekly_report  # fire it now, to test the consumer
+```
+
+`pulse schedule list` reads your local profile config, so you can check a UTC conversion before
+deploying it; `trigger` fires what is deployed. **Never put a secret in `data`**: it is stored in a
+plain text Worker binding that anyone who can view the Worker in the Cloudflare dashboard can read.
+
 ## Sources
 
 | Source | Events | How to connect |
@@ -205,6 +238,7 @@ an event may have been sitting in the inbox for a while. See
 | `pulse event show` | Inspect one event's envelope metadata |
 | `pulse inbox list / peek` | Inspect inbox contents |
 | `pulse inbox create / update / delete` | Manage inboxes and their routing |
+| `pulse schedule list / trigger` | Check schedules' next times, or fire one now |
 | `pulse profile list / use / show` | Switch between instances |
 
 Global options: `--profile <name>` selects the instance, `--inbox <name>` selects the target

@@ -205,6 +205,8 @@ temp HOME / `PULSE_WRANGLER_BIN`).
   (only the selected inbox if routing is unset)
 - `list` includes each inbox's effective `retention_seconds` (the default when the inbox declares
   none)
+- `list` includes each inbox's schedule names as `schedules` in the config's key order, an empty array for
+  an inbox without schedules and when routing is unset
 - `peek` does not change the event's state
 - The `--inbox <name>` global option selects the target inbox and passes it to the
   API as the `inbox` query parameter (shared by consumer commands such as listen / peek)
@@ -229,6 +231,56 @@ The Cloudflare API is mocked (verifies that deploy is actually run).
 - With `--no-deploy`, only edits the config and does not call the Cloudflare API
 - An invalid `--subscribe` format (no source, invalid pattern) exits with an error without
   changing the config
+
+## pulse schedule list
+
+- Lists every schedule in the local profile config, one line of JSONL per schedule, in config
+  order across inboxes, with `inbox`, `schedule`, `cron`, `timezone`, `local_time_zone` and the
+  next three times; an inbox without schedules contributes nothing
+- Evaluates `cron` in UTC and shows each time in UTC and in the process's zone, with its weekday:
+  under `TZ=Asia/Tokyo`, `0 23 * * 1` gives Monday 23:00 UTC and Tuesday 08:00 +09:00
+- The next times are strictly after now (`PULSE_SCHEDULE_NOW`): at Monday 00:00 UTC, `0 0 * * 1`
+  starts with the following Monday
+- Local times use the offset in effect at each instant: under `TZ=America/New_York`, a daily
+  12:00 UTC schedule shows 07:00 -05:00 before the March daylight saving change and 08:00 -04:00
+  after it, with `utc` unchanged
+- Under an unknown `TZ`, `local_time_zone` is still a string and local times are shown in UTC
+  (`local` ends in `+00:00`)
+- Makes no request to the Worker, and does not show `data`
+- With no `routing`, or with inboxes but no schedules, writes nothing to stdout, notes it on
+  stderr, and exits 0
+- A `PULSE_SCHEDULE_NOW` that does not parse, or has no `Z` or offset, exits non-zero
+- An extra argument exits non-zero
+- `pulse schedule --help` and `pulse schedule list --help` print the usage to stderr and exit 0,
+  without a profile;
+  the usage says `data` is a plain text binding visible in the Cloudflare dashboard and must not
+  hold a secret, and that `list` reads the local profile config
+- `pulse schedule` with no subcommand, or an unknown one, prints the usage and exits non-zero
+- `pulse --help` lists the `schedule` command
+
+## pulse schedule trigger
+
+The Worker (`/admin/*`) is mocked.
+
+- Sends `POST /admin/inboxes/{inbox}/schedules/{name}/trigger` with
+  `Authorization: Bearer <admin_token>` and no token in the URL, and writes the 201 response as
+  one line of JSON to stdout
+- A 404 exits non-zero saying the deployed config does not declare the schedule; when the local
+  profile config declares it, the message says to run `pulse deploy`, and otherwise it says the
+  local config does not declare it either. A plain-text 404 (a Worker that predates the
+  endpoint) is handled the same way
+- A 401 exits non-zero with the status
+- A 5xx with a long body (an HTML page) exits non-zero with the status and quotes only the first
+  200 characters of the body
+- A success response that does not match the API's shape exits non-zero and writes nothing to
+  stdout
+- A success response that is not JSON exits non-zero and writes nothing to stdout
+- A network failure (nothing listens at the endpoint) exits non-zero with a message on stderr and
+  writes nothing to stdout
+- A missing or extra argument, an invalid inbox name, an invalid schedule name and an unknown
+  option each exit non-zero before any request
+- A profile without `admin_token` exits non-zero pointing to `pulse setup`, without a request
+- The usage lists `trigger <inbox> <name>`
 
 ## pulse run
 

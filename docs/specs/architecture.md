@@ -171,6 +171,8 @@ interchangeable (§3) still applies, so mix them only when one consumer handles 
   Asia/Tokyo (UTC+9) is `0 0 * * 1`, and a time that falls on the previous UTC day moves the day of
   week or day of month with it (Tuesday 08:00 in Asia/Tokyo is `0 23 * * 1`). A schedule in a zone
   with daylight saving time keeps its UTC time, so its local time shifts by an hour twice a year
+- `pulse schedule list` (`cli.md` §4.4) shows each schedule's next scheduled times in UTC and in
+  the local time zone of the machine it runs on, to check a conversion before deploying it
 - Schedules are UTC-only because time zone support would load time zone data into the Worker,
   which costs about 7 ms of CPU on each cold isolate; the Workers Free plan allows 10 ms per
   invocation, and the Worker parses the routing configuration, schedules included, on the first

@@ -62,7 +62,8 @@ An inbox may omit `subscribe`; commands that rewrite the profile (`pulse inbox c
 
 Schedules (`architecture.md` §3.2) are declared here, on the inbox that receives them, and applied
 with `pulse deploy`. `cron` is evaluated in UTC and `timezone` must be `"UTC"`: the example fires
-on Monday at 00:00 UTC, which is 09:00 in Asia/Tokyo. A schedule's `data` travels in the same plain
+on Monday at 00:00 UTC, which is 09:00 in Asia/Tokyo; `pulse schedule list` (§4.4) shows each
+schedule's next times in UTC and in local time. A schedule's `data` travels in the same plain
 text binding as the rest of `routing` and is readable in the Cloudflare dashboard: never put a
 secret in it (`security.md` §2.1).
 
@@ -383,9 +384,10 @@ pulse inbox peek --max 10
 ```
 
 - `list`: for **every inbox** declared in the routing configuration, shows the subscribe
-  rules, the effective `retention_seconds` and counts (pending / leased / dead letter) as one
-  line of JSONL per inbox. If routing is not configured, shows only the selected inbox (default
-  `default`).
+  rules, the effective `retention_seconds`, the names of its schedules (`schedules`, an empty
+  array when it has none; `pulse schedule list` shows their times, §4.4) and counts (pending /
+  leased / dead letter) as one line of JSONL per inbox. If routing is not configured, shows only
+  the selected inbox (default `default`).
 - `peek`: looks at events without leasing them.
 
 ### 4.2 Management (create / update / delete)
@@ -418,7 +420,7 @@ pulse inbox delete ci-watch
   config as an explicit rule (subscribing to `*` on all sources) before the change is
   applied (this prevents the default inbox from suddenly receiving nothing)
 
-## 4.3 Selecting an inbox (--inbox)
+### 4.3 Selecting an inbox (--inbox)
 
 Every command that uses the consumer API can select its target inbox via the `--inbox
 <name>` global option (defaults to the config's `inbox`, itself defaulting to `default`). It
@@ -430,6 +432,76 @@ deployment, not the local profile, so a name added with `pulse inbox create --no
 profile copied to a machine whose instance is behind — is rejected until `pulse deploy` runs.
 That is the intended reading: without the check the name would silently address an inbox that
 nothing writes to.
+
+### 4.4 Schedules (pulse schedule)
+
+Schedules are declared on inboxes in the profile config (§1.1, `architecture.md` §3.2) and applied
+with `pulse deploy`; no command edits them.
+
+```console
+pulse schedule list
+pulse schedule trigger routine weekly_report
+```
+
+The global `--inbox` option (§4.3) does not apply to `pulse schedule`.
+
+`pulse schedule --help` (or `-h` anywhere after `schedule`) prints the usage to stderr and exits 0;
+a missing or unknown subcommand prints it and exits 1. The usage says that a schedule's `data` is
+stored in a plain text Worker binding, readable in the Cloudflare dashboard, and must never hold a
+secret (`security.md` §2.1).
+
+#### pulse schedule list
+
+Lists the schedules in the **local profile config**, not the deployed one, and makes no request: a
+schedule added to config.json is listed before `pulse deploy` applies it, and one removed from it
+is no longer listed although the deployed Worker fires it until the next deploy. One line of JSONL
+per schedule, inboxes and schedules in the config's key order (JavaScript object order, so
+integer-like names come first, ascending):
+
+```json
+{"inbox":"routine","schedule":"weekly_report","cron":"0 0 * * 1","timezone":"UTC","local_time_zone":"Asia/Tokyo","next_runs":[{"utc":"2026-12-28T00:00:00Z","local":"2026-12-28T09:00:00+09:00","local_weekday":"Mon"},{"utc":"2027-01-04T00:00:00Z","local":"2027-01-04T09:00:00+09:00","local_weekday":"Mon"},{"utc":"2027-01-11T00:00:00Z","local":"2027-01-11T09:00:00+09:00","local_weekday":"Mon"}]}
+```
+
+- `next_runs` holds the next three scheduled times after now, evaluated in UTC by the same code the
+  Worker fires with. `cron` is never evaluated in the local zone
+- Each time is shown in UTC (`utc`, formatted as `scheduled_at` is, `events.md` §8) and in this
+  machine's time zone: `local` is ISO 8601 with the offset in effect at that instant, and
+  `local_weekday` is `Sun` to `Sat`. The local fields exist to catch conversion mistakes: Tuesday
+  08:00 in Asia/Tokyo is `0 23 * * 1`, and a `cron` written as `0 8 * * 2` instead shows a `local`
+  time of 17:00. In a zone with daylight saving time, `local` shifts by an hour across a change
+  while `utc` does not (`architecture.md` §3.2)
+- `local_time_zone` names that zone: the one Node resolves for the process (`TZ`, else the
+  operating system's setting), or `Etc/Unknown` when it resolves none, as for an unknown `TZ`;
+  local times are then shown in UTC
+- `data` is not shown; it is in config.json
+- With no schedule declared (no `routing`, or no inbox with `schedules`), nothing is written to
+  stdout, a note goes to stderr, and the exit code is 0
+- `PULSE_SCHEDULE_NOW` replaces the current time, for the test suite. It must be an ISO 8601 time
+  with `Z` or an explicit offset (`2026-12-21T00:00:00Z`); any other value is an error, including
+  one without an offset, which would otherwise be read in the local zone and move with `TZ`
+
+#### pulse schedule trigger
+
+Fires a schedule now, so a consumer can be tested without waiting for the next scheduled time. It
+calls `POST /admin/inboxes/{inbox}/schedules/{name}/trigger` (`api.md` §4) with
+`Authorization: Bearer <admin_token>`, so it fires what the **deployed** configuration declares,
+unlike `list`. The event is marked `trigger: "manual"` and does not affect the cron firings
+(`architecture.md` §3.2).
+
+- Both arguments are required and are checked before any request: the inbox name against the
+  routing configuration's inbox name rule, the schedule name against `[a-z0-9_]{1,64}`. A missing,
+  extra or malformed argument, or an unknown option, exits 1
+- A profile without `admin_token` exits 1 and tells the user to run `pulse setup`
+- On success, writes the response (`inbox`, `schedule`, `event_id`, `scheduled_at`; `api.md` §4)
+  as one line of JSON to stdout. The event can be inspected with
+  `pulse event show <event_id> --inbox <inbox>`
+- 404 means the deployed configuration does not declare that schedule on that inbox. It exits 1
+  saying so; when the local profile config does declare it, the message tells the user to run
+  `pulse deploy`, and otherwise that the local config does not declare it either. A Worker
+  deployed before this endpoint existed also answers 404, and `pulse deploy` fixes that too
+- Any other failure (401, 5xx, a response that does not match the API's shape, a network failure)
+  exits 1 with the status where there is one. A response body quoted in the message is cut to its
+  first 200 characters, as a 5xx from the Cloudflare edge is a full HTML page
 
 ---
 

@@ -36,6 +36,7 @@ export {
   countSchedules,
   dueSchedules,
   findSchedule,
+  nextScheduledTimes,
   toScheduleTimestamp,
 } from "./schedule.js";
 export type { EventStatus } from "./constants.js";

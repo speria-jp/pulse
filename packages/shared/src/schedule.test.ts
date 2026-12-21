@@ -4,9 +4,11 @@ import {
   dueSchedules,
   findSchedule,
   MAX_SCHEDULES,
+  nextScheduledTimes,
   SCHEDULE_DATA_MAX_BYTES,
   SCHEDULE_SOURCE,
   toScheduleTimestamp,
+  type Schedule,
 } from "./schedule.js";
 
 // @pulse/shared compiles with `types: []`; the host-time-zone tests need only this.
@@ -306,5 +308,58 @@ describe("findSchedule", () => {
 
   it("returns undefined without a config", () => {
     expect(findSchedule(undefined, "routine", "weekly_report")).toBeUndefined();
+  });
+});
+
+const iso = (times: number[]): string[] => times.map(toScheduleTimestamp);
+
+describe("nextScheduledTimes", () => {
+  const mondays: Schedule = { cron: "0 0 * * 1", timezone: "UTC" };
+  const monday = "2026-12-21T00:00:00Z"; // 09:00 in Asia/Tokyo
+
+  it("returns the next scheduled times strictly after the instant, in UTC", () => {
+    expect(iso(nextScheduledTimes(mondays, at(monday), 3))).toEqual([
+      "2026-12-28T00:00:00Z",
+      "2027-01-04T00:00:00Z",
+      "2027-01-11T00:00:00Z",
+    ]);
+  });
+
+  it("includes a scheduled time just after the instant", () => {
+    expect(iso(nextScheduledTimes(mondays, at(monday) - 1, 2))).toEqual([
+      "2026-12-21T00:00:00Z",
+      "2026-12-28T00:00:00Z",
+    ]);
+  });
+
+  it("follows month lengths", () => {
+    const lastDay: Schedule = { cron: "0 9 L * *", timezone: "UTC" };
+    expect(iso(nextScheduledTimes(lastDay, at("2027-01-15T00:00:00Z"), 3))).toEqual([
+      "2027-01-31T09:00:00Z",
+      "2027-02-28T09:00:00Z",
+      "2027-03-31T09:00:00Z",
+    ]);
+  });
+
+  // Same mechanism as dueSchedules' host-zone tests above: the CLI calls this on the
+  // user's machine, so a regression to local-zone evaluation must fail here.
+  describe("independence from the host's time zone", () => {
+    const originalTz = process.env["TZ"];
+
+    afterEach(() => {
+      if (originalTz === undefined) delete process.env["TZ"];
+      else process.env["TZ"] = originalTz;
+    });
+
+    it.each([
+      ["UTC", 0],
+      ["Asia/Tokyo", -540],
+      ["America/New_York", 300],
+    ])("evaluates in UTC when the process runs in %s", (tz, offsetMinutes) => {
+      process.env["TZ"] = tz;
+      expect(new Date(at(monday)).getTimezoneOffset()).toBe(offsetMinutes);
+
+      expect(iso(nextScheduledTimes(mondays, at(monday) - 1, 1))).toEqual([monday]);
+    });
   });
 });
