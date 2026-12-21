@@ -225,14 +225,15 @@ pulse deploy
 4. Wait until `GET /admin/status` returns this deploy's `DEPLOY_ID` to confirm propagation,
    then exit
 
-**Cron Trigger.** While any inbox declares a schedule, the Worker carries exactly one Cron
-Trigger, `* * * * *`; otherwise it carries none (`architecture.md` §3.2). Cron Triggers are not
-part of the script upload, so deploy sets them through Cloudflare's Cron Triggers API after the
-upload succeeds. It reads the current set first and writes only when it differs. The write
-replaces the Worker's whole set, so a Cron Trigger added to this Worker by hand is removed. A newly
-registered trigger may take up to 15 minutes to start firing, and deploy says so; it also says when
-it removes the trigger. A failure here exits non-zero with Cloudflare's error message; the code is
-already deployed, and re-running the deploy converges. The trigger counts against the Cloudflare account's Cron Trigger limit.
+**Cron Trigger.** While any inbox declares a schedule, the Worker carries exactly one Cron Trigger,
+`* * * * *`; otherwise it carries none (`architecture.md` §3.2). Cron Triggers are not part of the
+script upload, so deploy sets them through Cloudflare's Cron Triggers API after the upload succeeds.
+It reads the current set first and writes only when it differs. The write replaces the Worker's
+whole set, so a Cron Trigger added to this Worker by hand is removed. A newly registered trigger may
+take up to 15 minutes to start firing, and deploy says so; it also says when it removes the trigger.
+A failure here exits non-zero with Cloudflare's error message; the code is already deployed, and
+re-running the deploy converges. The trigger counts against the Cloudflare account's Cron Trigger
+limit.
 
 ### 2.3 pulse connect (connecting to a source)
 

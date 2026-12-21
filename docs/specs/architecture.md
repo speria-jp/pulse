@@ -367,7 +367,8 @@ needs retention (the busy one) is exactly the inbox where it would never run.
 
 The minimum of 7200 seconds exists because retention also bounds deduplication: deleting an event
 deletes its `UNIQUE(source, source_event_id)` row, so a redelivery that arrives after the deletion
-is stored again. Two hours keeps that window well beyond any automatic redelivery. It is also longer than the schedule lookback window (§3.2), which relies on the same rows.
+is stored again. Two hours keeps that window well beyond any automatic redelivery. It is also longer
+than the schedule lookback window (§3.2), which relies on the same rows.
 
 The retention pass reads the deployed routing configuration on every run, so a changed
 `retention_seconds` applies from the next pass after `pulse deploy`. An inbox that is no longer
