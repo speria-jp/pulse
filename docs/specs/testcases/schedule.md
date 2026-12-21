@@ -1,0 +1,24 @@
+# worker: schedule firing
+
+Scope: the Worker's `scheduled()` handler and the firing it performs (`architecture.md` §3.2,
+`events.md` §8). Layer: worker, against real Inbox Durable Object storage, with the tick time
+passed explicitly. The evaluation itself is covered in [shared.md](shared.md).
+
+## Firing
+
+- A due schedule is enqueued into its own inbox as a `schedule` event: `source_event_id`
+  `{name}:{scheduled_at}`, `event_type` `{name}.fired`, subject `{ type, name, scheduled_at,
+  trigger: "cron" }`, payload `{ schedule: { name, cron, timezone }, scheduled_at, data }`
+- `data` is `null` in the payload when the schedule declares none
+- Repeated ticks that see the same scheduled time store one event
+- An event acked within the window is not enqueued again by later ticks
+- A tick 45 minutes late still enqueues the scheduled time (the window repairs missed ticks)
+- An inbox without schedules is untouched
+- Without a deployed routing config, a tick touches no Durable Object
+- `schedule_fired` is logged once per stored event, not on a deduplicated repeat
+- When one schedule's enqueue throws, the other schedules are still enqueued, a
+  `schedule_fire_failed` line names the inbox, schedule and scheduled time, and the tick rejects
+- When the routing config does not parse (invalid JSON, or a schedule the schema rejects), the
+  tick logs one `schedule_tick_failed` line with its scheduled time and rejects, touching no
+  Durable Object
+- The exported `scheduled` handler fires the schedules due at the controller's `scheduledTime`

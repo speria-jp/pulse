@@ -8,6 +8,8 @@ Layer: unit for the adapter and routing evaluation, worker for the ingress endpo
 
 - A path for a registered source (`/webhook/github`) is handled by that source's adapter
 - A path for an unregistered source (`/webhook/unknown`) returns 404 and stores nothing
+- The reserved `schedule` source is not in the registry, and `/webhook/schedule` returns 404
+  (`events.md` §8: only the Worker creates schedule events)
 - A webhook for a source with no secret configured returns non-2xx and stores nothing (fail-closed)
 - A path naming an `Object.prototype` member (`constructor`, `__proto__`, `toString`, `valueOf`,
   `hasOwnProperty`) returns 404 and reaches neither the Durable Object nor the decrypt step — the
