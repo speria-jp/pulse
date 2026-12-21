@@ -29,10 +29,10 @@ CREATE TABLE IF NOT EXISTS event_payloads (
 `;
 
 /**
- * DO storage key holding this inbox's name. The alarm runs without a request, and
- * nothing guarantees `ctx.id.name` there, so the name is captured from an enqueue —
- * which always arrives through `idFromName(inbox)` — and read back by the alarm.
- * Only an enqueue arms the alarm, so the name is recorded before the first pass.
+ * DO storage key holding this inbox's name, the alarm's fallback when `ctx.id.name`
+ * is absent there (alarms armed before the platform carried names, and alarms re-armed
+ * from those). The name is captured from an enqueue, which always arrives through
+ * `idFromName(inbox)`.
  */
 const INBOX_NAME_KEY = "inbox_name";
 
@@ -656,11 +656,34 @@ export class InboxDO extends DurableObject<Env> {
     });
   }
 
+  /**
+   * The alarm is an exception boundary (conventions.md §1.3). Cloudflare retries a
+   * throwing alarm at most six times, and only an enqueue arms a new one, so a failure
+   * that outlasts the retries — a broken `ROUTING_CONFIG`, say — would end retention
+   * and lease recovery for good on an inbox that receives nothing more. The failure is
+   * logged and the next pass scheduled instead, as Cloudflare recommends.
+   */
   override async alarm(): Promise<void> {
+    // try-ok: the alarm has no caller to propagate to (see above)
+    try {
+      await this.runRetentionPass();
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: "retention_failed",
+          do_id: this.ctx.id.toString(),
+          message: err instanceof Error ? err.message : String(err),
+        }),
+      );
+      await this.scheduleRetention();
+    }
+  }
+
+  private async runRetentionPass(): Promise<void> {
     this.ensureSchema();
     const now = Date.now();
     this.recoverExpiredLeases(now);
-    const name = await this.ctx.storage.get<string>(INBOX_NAME_KEY);
+    const name = this.ctx.id.name ?? (await this.ctx.storage.get<string>(INBOX_NAME_KEY));
     const routing = this.env["ROUTING_CONFIG"];
     const retentionSeconds = retentionSecondsFor(
       typeof routing === "string" ? routing : undefined,

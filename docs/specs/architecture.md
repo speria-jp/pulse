@@ -283,7 +283,9 @@ is stored again. Two hours keeps that window well beyond any automatic redeliver
 
 The retention pass reads the deployed routing configuration on every run, so a changed
 `retention_seconds` applies from the next pass after `pulse deploy`. An inbox that is no longer
-declared (after `pulse inbox delete`) keeps draining under the default.
+declared (after `pulse inbox delete`) keeps draining under the default. A pass that fails, for
+example on a malformed configuration, deletes nothing, is logged, and schedules the next pass, so
+retention resumes once the configuration is fixed even in an inbox that receives no more events.
 
 Default values (tuned operationally):
 

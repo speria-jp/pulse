@@ -66,6 +66,8 @@ Scope: the `InboxStore` implementation inside the Inbox Durable Object. Layer: u
   own retention, and deletes one older than its own retention
 - An inbox the deployed routing does not declare, and an inbox with no recorded name, use the
   default retention
+- A retention pass that fails (a malformed routing configuration) deletes nothing and keeps the
+  next pass scheduled
 - The alarm recovers expired leases without polling, clearing lease fields and re-arming for fresh pending or dead-lettered events according to the attempt cap
 - Old expired leases below or at the cap are deleted with their payloads in that pass, leaving no alarm for an empty inbox
 - Retention deletion runs via the DO Alarm even with no incoming requests

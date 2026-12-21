@@ -758,6 +758,25 @@ describe("retention", () => {
     expect(await stub.getEvent(id)).toBeNull();
   });
 
+  it("keeps the next pass scheduled and deletes nothing when the routing config is malformed", async () => {
+    const stub = named("retention-broken-config");
+    const { event_id: id } = await stub.enqueue(
+      makeEnvelope({ source_event_id: "old" }),
+      ageSeconds(DEFAULTS.retention_seconds),
+    );
+    // A broken deployment: the instance reads its bindings from `env`.
+    await runInDurableObject(stub, (instance) => {
+      (instance as unknown as { env: Record<string, unknown> }).env = {
+        ROUTING_CONFIG: "{not json",
+      };
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    error.mockRestore();
+    expect(await stub.getEvent(id)).not.toBeNull();
+    expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).not.toBeNull();
+  });
+
   it("deletes pending events past retention_seconds from both events and event_payloads", async () => {
     const stub = getStub();
     await stub.enqueue(makeEnvelope({ source_event_id: "ret-old" }), oldTimestamp());
