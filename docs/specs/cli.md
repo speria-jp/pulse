@@ -419,15 +419,17 @@ Both options require positive decimal integers. Missing or invalid values exit 1
 
 Every claim-next requests a lease of `--timeout` + 60 seconds (`lease_duration_seconds`), so the
 lease always outlasts the child by the time needed to stop it and send the report. The upper bound
-3540 is the API's lease cap (3600) minus that margin (`api.md` §3, claim-next). With the default timeout the
-lease is 120 seconds, shorter than the server default of 300, so a crashed runner's event is
-recovered sooner. A task that needs more than 3540 seconds is out of scope until lease renewal
-exists.
+3540 is the API's lease cap (3600) minus that margin (`api.md` §3, claim-next). With the default
+timeout the lease is 120 seconds, shorter than the server default of 300, so a crashed runner's
+event is recovered sooner. A task that needs more than 3540 seconds is out of scope until lease
+renewal exists.
 
-1. Request one event with `claim-next` (`max: 1`, `lease_duration_seconds`: `--timeout` + 60). Stop successfully on an empty queue.
-   Reject malformed or multiple grants with exit 1 before spawning or reporting.
+1. Request one event with `claim-next` (`max: 1`, `lease_duration_seconds`: `--timeout` + 60).
+   Stop successfully on an empty queue. Reject malformed or multiple grants with exit 1 before
+   spawning or reporting.
 2. Pass the documented leased event fields as JSON on stdin, preserving the opaque payload
-   and discarding unknown top-level fields. Leases are not extended during execution; the lease length is fixed at claim time as described above.
+   and discarding unknown top-level fields. Leases are not extended during execution; the lease
+   length is fixed at claim time as described above.
 3. Await child termination. Ack a normal zero exit. Retry on a nonzero exit, signal,
    spawn or stdin error, or timeout (even if the child handles SIGTERM and exits zero).
 4. Await the report before claiming again. Every child counts toward `--max`, including

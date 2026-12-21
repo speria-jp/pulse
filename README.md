@@ -92,8 +92,8 @@ pulse ack   evt_123 --lease lease_456         # done
 pulse retry evt_123 --lease lease_456 --delay 5m   # failed; try again in 5 minutes
 ```
 
-Leases last 5 minutes. If you never ack, the event returns to the queue and is retried up to 5
-times before being dead-lettered.
+Leases last 5 minutes (`pulse run`, below, leases for its `--timeout` plus 60 seconds). If you
+never ack, the event returns to the queue and is retried up to 5 times before being dead-lettered.
 
 To hand events to a program instead, `pulse run` does the whole loop for you — it claims an
 event, pipes the envelope JSON to the child process on stdin, and acks on exit code 0 or
