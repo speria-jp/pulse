@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DEFAULTS, MIN_RETENTION_SECONDS } from "./constants.js";
 
 /**
  * Routing (subscription) config schema (architecture.md §3.1).
@@ -33,14 +34,16 @@ export const INBOX_NAME_MAX_LENGTH = 64;
 
 export const InboxNameSchema = z.string().max(INBOX_NAME_MAX_LENGTH).regex(INBOX_NAME_PATTERN);
 
-export const RoutingConfigSchema = z.object({
-  inboxes: z.record(
-    InboxNameSchema,
-    z.object({
-      subscribe: z.array(SubscribeRuleSchema),
-    }),
-  ),
+export const InboxConfigSchema = z.object({
+  subscribe: z.array(SubscribeRuleSchema).default([]),
+  retention_seconds: z.number().int().min(MIN_RETENTION_SECONDS).optional(),
 });
+
+export const RoutingConfigSchema = z.object({
+  inboxes: z.record(InboxNameSchema, InboxConfigSchema),
+});
+
+export type InboxConfig = z.infer<typeof InboxConfigSchema>;
 
 export type SubscribeRule = z.infer<typeof SubscribeRuleSchema>;
 export type RoutingConfig = z.infer<typeof RoutingConfigSchema>;
@@ -73,4 +76,19 @@ export const selectInboxes = (
     if (matched) names.push(name);
   }
   return names;
+};
+
+/**
+ * The retention an inbox runs under (architecture.md §4.6). `Object.hasOwn` for the
+ * same reason as the Worker's `isDeclaredInbox`: names are config-supplied, and an
+ * inherited key such as `constructor` must not resolve.
+ */
+export const inboxRetentionSeconds = (
+  config: RoutingConfig | undefined,
+  name: string | undefined,
+): number => {
+  if (config === undefined || name === undefined || !Object.hasOwn(config.inboxes, name)) {
+    return DEFAULTS.retention_seconds;
+  }
+  return config.inboxes[name]!.retention_seconds ?? DEFAULTS.retention_seconds;
 };

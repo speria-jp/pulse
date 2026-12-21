@@ -101,7 +101,7 @@ routing.
 {
   "inboxes": {
     "default":  { "subscribe": [{ "source": "github", "event_types": ["pull_request.*", "issues.*"] }] },
-    "ci-watch": { "subscribe": [{ "source": "github", "event_types": ["push.*"] }] }
+    "ci-watch": { "subscribe": [{ "source": "github", "event_types": ["push.*"] }], "retention_seconds": 259200 }
   }
 }
 ```
@@ -113,6 +113,8 @@ routing.
   logging)
 - `event_types` supports only three pattern kinds: exact match (`pull_request.opened`),
   prefix wildcard (`pull_request.*`), and match-all (`*`)
+- `subscribe` may be omitted and then means `[]` (the inbox receives no routed events)
+- `retention_seconds` (integer, at least 7200, default 86400) sets the inbox's retention (§4.6)
 - When no configuration exists, the default is "the `default` inbox subscribes to all events
   from all sources"
 - The deployed configuration is also the **registry of inbox names**: the consumer API rejects a
@@ -242,7 +244,8 @@ incremented at claim time).
 
 ### 4.6 retention / overflow
 
-The following can be declared per inbox.
+`retention_seconds` is declared per inbox in the routing configuration (§3.1). `max_depth` and
+`overflow_policy` are specified below but not yet configurable or enforced.
 
 ```jsonc
 {
@@ -274,12 +277,20 @@ enqueue would let a steady arrival rate push the deletion pass indefinitely into
 Durable Object has one alarm, so `setAlarm` replaces the pending one, and the inbox that most
 needs retention (the busy one) is exactly the inbox where it would never run.
 
+The minimum of 7200 seconds exists because retention also bounds deduplication: deleting an event
+deletes its `UNIQUE(source, source_event_id)` row, so a redelivery that arrives after the deletion
+is stored again. Two hours keeps that window well beyond any automatic redelivery.
+
+The retention pass reads the deployed routing configuration on every run, so a changed
+`retention_seconds` applies from the next pass after `pulse deploy`. An inbox that is no longer
+declared (after `pulse inbox delete`) keeps draining under the default.
+
 Default values (tuned operationally):
 
 - lease duration: 300 seconds
 - max_attempts: 5
 - default retry backoff: 60 seconds
-- `retention_seconds`: 86400 (24 hours)
+- `retention_seconds`: 86400 (24 hours) unless the inbox declares one
 
 ---
 

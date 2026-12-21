@@ -7,9 +7,10 @@ export type { NotificationEvent } from "./notification.js";
 export { NotificationEventSchema } from "./notification.js";
 export type { SourceAdapter, HeadersLike } from "./source-adapter.js";
 export { equalsHexDigest, HEX_DIGEST_PATTERN } from "./signature.js";
-export type { RoutingConfig, SubscribeRule } from "./routing.js";
+export type { InboxConfig, RoutingConfig, SubscribeRule } from "./routing.js";
 export {
   RoutingConfigSchema,
+  InboxConfigSchema,
   SubscribeRuleSchema,
   EventTypePatternSchema,
   InboxNameSchema,
@@ -17,9 +18,10 @@ export {
   INBOX_NAME_MAX_LENGTH,
   matchesEventType,
   selectInboxes,
+  inboxRetentionSeconds,
 } from "./routing.js";
 export type { EventStatus } from "./constants.js";
-export { DEFAULTS } from "./constants.js";
+export { DEFAULTS, MIN_RETENTION_SECONDS } from "./constants.js";
 export type {
   EnqueueResult,
   AvailableEvent,

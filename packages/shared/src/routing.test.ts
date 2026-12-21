@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { matchesEventType, RoutingConfigSchema, selectInboxes } from "./routing.js";
+import { DEFAULTS, MIN_RETENTION_SECONDS } from "./constants.js";
+import {
+  inboxRetentionSeconds,
+  matchesEventType,
+  RoutingConfigSchema,
+  selectInboxes,
+} from "./routing.js";
 
 // Sample routing config that matches the spec (architecture.md §3.1)
 const validConfig = {
@@ -128,5 +134,52 @@ describe("RoutingConfigSchema inbox names", () => {
         false,
       );
     }
+  });
+});
+
+const parse = (retention: unknown) =>
+  RoutingConfigSchema.safeParse({
+    inboxes: { a: { subscribe: [], retention_seconds: retention } },
+  }).success;
+
+describe("retention_seconds", () => {
+  it("accepts integers from the minimum up", () => {
+    expect(parse(MIN_RETENTION_SECONDS)).toBe(true);
+    expect(parse(1209600)).toBe(true);
+  });
+
+  it.each([MIN_RETENTION_SECONDS - 1, 7200.5, "7200"])("rejects %s", (value) => {
+    expect(parse(value)).toBe(false);
+  });
+});
+
+describe("subscribe", () => {
+  it("may be omitted and then matches nothing", () => {
+    const config = RoutingConfigSchema.parse({ inboxes: { routine: {} } });
+    expect(config.inboxes["routine"]!.subscribe).toEqual([]);
+    expect(selectInboxes(config, "github", "push.received")).toEqual([]);
+  });
+});
+
+describe("inboxRetentionSeconds", () => {
+  const config = RoutingConfigSchema.parse({
+    inboxes: { long: { retention_seconds: 172800 }, plain: {} },
+  });
+
+  it("returns the declared value", () => {
+    expect(inboxRetentionSeconds(config, "long")).toBe(172800);
+  });
+
+  it.each([
+    ["an inbox without a value", config, "plain"],
+    ["an undeclared inbox", config, "missing"],
+    ["an absent name", config, undefined],
+    ["an absent config", undefined, "long"],
+  ] as const)("returns the default for %s", (_label, cfg, name) => {
+    expect(inboxRetentionSeconds(cfg, name)).toBe(DEFAULTS.retention_seconds);
+  });
+
+  it("does not resolve inherited keys", () => {
+    expect(inboxRetentionSeconds(config, "constructor")).toBe(DEFAULTS.retention_seconds);
   });
 });
