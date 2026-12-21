@@ -1,6 +1,13 @@
-import { SELF, env } from "cloudflare:test";
+import {
+  SELF,
+  createExecutionContext,
+  createScheduledController,
+  env,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import app from "./index.js";
+import { app } from "./app.js";
+import worker from "./index.js";
 
 it("smoke: worker returns 401 for requests without consumer auth", async () => {
   const res = await SELF.fetch("https://example.com/");
@@ -73,5 +80,30 @@ describe("fail-closed guard (missing required secrets)", () => {
       makeEnv({ ENCRYPTION_KEY: "y".repeat(32) }),
     );
     expect(ok.status).toBe(200);
+  });
+});
+
+// --- scheduled handler (architecture.md §3.2) ---
+
+describe("scheduled handler", () => {
+  it("fires the schedules due at the tick's scheduledTime", async () => {
+    const routing = {
+      inboxes: {
+        "entry-scheduled": {
+          schedules: { weekly_report: { cron: "0 0 * * 1", timezone: "UTC" } },
+        },
+      },
+    };
+    const controller = createScheduledController({
+      scheduledTime: Date.parse("2026-12-21T00:00:00Z"),
+      cron: "* * * * *",
+    });
+    const ctx = createExecutionContext();
+
+    worker.scheduled(controller, { ...makeEnv({}), ROUTING_CONFIG: JSON.stringify(routing) }, ctx);
+    await waitOnExecutionContext(ctx);
+
+    const events = await env.INBOX.get(env.INBOX.idFromName("entry-scheduled")).peek({});
+    expect(events.map((e) => e.source_event_id)).toEqual(["weekly_report:2026-12-21T00:00:00Z"]);
   });
 });

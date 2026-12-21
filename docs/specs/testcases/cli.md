@@ -27,6 +27,11 @@ The Cloudflare API and GitHub are mocked.
   (does not open a browser or issue a session)
 - If the Cloudflare API fails, exits non-zero with an error on stderr, and does not leave the
   config file in a half-written state
+- When the profile declares a schedule, registers the Cron Trigger after the deploy, as
+  `pulse deploy` does
+- When reading or updating the Cron Triggers fails, exits non-zero with Cloudflare's error message
+  and a note that re-running the deploy converges, and the profile is already saved with the
+  secrets that were deployed (the sync runs after config.json is written)
 
 ### encryption key safety (`security.md` §6.1)
 
@@ -59,6 +64,16 @@ The Cloudflare API is mocked.
 - Includes the config's `routing` as a plain text binding in the version upload
   (shared by setup / deploy)
 - If `routing` is malformed, exits with an error before deploying
+- With a schedule declared and no Cron Trigger, registers exactly `* * * * *` after the script
+  upload, and says the trigger may take up to 15 minutes to start firing
+- With a schedule declared and the trigger already registered, writes nothing and does not repeat
+  the note
+- With no schedule declared and the trigger registered, removes it (writes `[]`) and says so
+- With no schedule and no trigger, writes nothing
+- When reading or updating the Cron Triggers fails, exits non-zero after the script upload, with
+  Cloudflare's error message and a note that re-running the deploy converges
+- An invalid schedule (an invalid cron, a timezone other than `"UTC"`) exits with an error before
+  any Cloudflare API call
 
 ## pulse connect
 
@@ -206,6 +221,7 @@ The Cloudflare API is mocked (verifies that deploy is actually run).
   as an explicit rule in the config before adding the new one
 - `update` replaces the subscribe rules and runs deploy
 - `update` keeps the inbox's `retention_seconds`
+- `update` keeps the inbox's `schedules`
 - `update` with a nonexistent name exits with an error, telling the user to use create
 - `delete` removes the inbox from routing and runs deploy, telling the user that
   remaining events will be cleared by retention

@@ -12,7 +12,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
-import type { RoutingConfig } from "@pulse/shared";
+import { countSchedules, SCHEDULE_TICK_CRON, type RoutingConfig } from "@pulse/shared";
+import { z } from "zod";
 import { log } from "./prompts.js";
 
 const execFileAsync = promisify(execFile);
@@ -284,6 +285,78 @@ export const deployWorker = async (
 
   // Endpoint override (PULSE_DEPLOY_ENDPOINT) is applied where workerOrigin is built
   return workerOrigin;
+};
+
+// --- Cron Trigger (schedules) ---
+
+const CronTriggersResponseSchema = z.object({
+  result: z.object({ schedules: z.array(z.object({ cron: z.string() })) }),
+});
+
+/**
+ * The error for a failed Cron Triggers call. Like `deployWorker`, it carries
+ * Cloudflare's response body, which names the actual cause (a missing token
+ * permission, the account's Cron Trigger limit).
+ */
+const cronTriggerError = async (res: Response, action: "read" | "update"): Promise<Error> =>
+  new Error(
+    `Cloudflare API error (${res.status}): failed to ${action} the Worker's Cron Triggers ` +
+      `(the Worker code is deployed; re-run the deploy to converge): ${await res.text()}`,
+  );
+
+/** What `syncCronTrigger` changed on the Worker. */
+export type CronTriggerSync = "registered" | "removed" | "unchanged";
+
+/**
+ * Converges the Worker's Cron Triggers to the single `* * * * *` trigger while any
+ * schedule is declared, and to none otherwise (architecture.md §3.2). Cron Triggers
+ * are not part of the script upload, so this runs after it.
+ *
+ * It reads before it writes. The PUT replaces the whole set and answers with only the
+ * new one, so the GET is what tells a first registration — which takes up to 15
+ * minutes to start firing — from a trigger already in place; it also keeps the usual
+ * deploy, which changes nothing here, from writing at all.
+ */
+export const syncCronTrigger = async (
+  options: { accountId: string; apiToken: string; workerName: string },
+  routing: RoutingConfig | undefined,
+): Promise<CronTriggerSync> => {
+  const { accountId, apiToken, workerName } = options;
+  const url = `${CLOUDFLARE_API}/accounts/${segment(accountId)}/workers/scripts/${segment(workerName)}/schedules`;
+  const desired = routing !== undefined && countSchedules(routing) > 0 ? [SCHEDULE_TICK_CRON] : [];
+
+  const currentRes = await fetch(url, { headers: { Authorization: `Bearer ${apiToken}` } });
+  if (!currentRes.ok) throw await cronTriggerError(currentRes, "read");
+  const parsed = CronTriggersResponseSchema.safeParse(await currentRes.json());
+  if (!parsed.success) {
+    throw new Error("Unexpected response from the Cloudflare API when reading Cron Triggers");
+  }
+  const current = parsed.data.result.schedules.map((schedule) => schedule.cron);
+
+  if (current.length === desired.length && current.every((cron) => desired.includes(cron))) {
+    return "unchanged";
+  }
+
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify(desired.map((cron) => ({ cron }))),
+  });
+  if (!res.ok) throw await cronTriggerError(res, "update");
+  if (desired.length === 0) return "removed";
+  return current.includes(SCHEDULE_TICK_CRON) ? "unchanged" : "registered";
+};
+
+/** The line deploy and setup print for a Cron Trigger change, or null for none. */
+export const cronTriggerNote = (sync: CronTriggerSync): string | null => {
+  switch (sync) {
+    case "registered":
+      return "Registered the Cron Trigger for schedules. It may take up to 15 minutes to start firing.";
+    case "removed":
+      return "Removed the Cron Trigger (no schedules are declared).";
+    case "unchanged":
+      return null;
+  }
 };
 
 // --- Admin API (Worker) ---

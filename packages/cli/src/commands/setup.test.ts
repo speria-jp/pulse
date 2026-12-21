@@ -36,6 +36,10 @@ afterAll(async () => {
   await rm(bundleDir, { recursive: true, force: true });
 });
 
+const SCRIPT_PATH = /^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+$/;
+const SCHEDULES_PATH = /^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+\/schedules$/;
+const CRON_API_ERROR_MESSAGE = "Cron Trigger limit reached (test)";
+
 /**
  * Mock handler covering the Cloudflare API endpoints the CLI calls (under /cf)
  * plus the deployed worker's admin API (/admin/status, /admin/sources/github/status).
@@ -54,12 +58,28 @@ const cloudflareHandler = (
      * existed — "unknown" must not be read as "broken".
      */
     secretStatus?: { secret_configured: boolean; secret_decryptable: boolean };
+    /** When set, this method of the Cron Triggers endpoint answers 500 */
+    failSchedules?: "GET" | "PUT";
   } = {},
 ): MockHandler => {
   let statusCalls = 0;
   let deployId: string | null = null;
+  let crons: string[] = [];
   return (req) => {
-    if (req.method === "PUT" && /^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+$/.test(req.path)) {
+    // The Worker's Cron Triggers, replaced by each PUT as the real endpoint does
+    if (SCHEDULES_PATH.test(req.path)) {
+      if (req.method === options.failSchedules) {
+        return {
+          status: 500,
+          body: { success: false, errors: [{ code: 10000, message: CRON_API_ERROR_MESSAGE }] },
+        };
+      }
+      if (req.method === "PUT") {
+        crons = (JSON.parse(req.body) as { cron: string }[]).map((s) => s.cron);
+      }
+      return { body: { success: true, result: { schedules: crons.map((cron) => ({ cron })) } } };
+    }
+    if (req.method === "PUT" && SCRIPT_PATH.test(req.path)) {
       if (options.scriptUploadStatus !== undefined) {
         return {
           status: options.scriptUploadStatus,
@@ -97,7 +117,7 @@ const cloudflareHandler = (
 };
 
 const scriptUploads = (server: MockServer): MockRequest[] =>
-  server.requests.filter((r) => r.method === "PUT" && r.path.includes("/workers/scripts/"));
+  server.requests.filter((r) => r.method === "PUT" && SCRIPT_PATH.test(r.path));
 
 // The browser-facing manifest flow entry is never requested by setup
 const connectRequests = (server: MockServer): MockRequest[] =>
@@ -274,6 +294,57 @@ describe("pulse setup", () => {
     expect(saved["admin_token"]).toBe(savedSecrets.admin_token);
     expect(saved["encryption_key"]).toBe(savedSecrets.encryption_key);
   });
+
+  it("registers the Cron Trigger when the profile declares a schedule", async () => {
+    config = await makeConfigDir("pulse-existing", {
+      ...existingProfileConfig(server.url),
+      routing: {
+        inboxes: {
+          routine: { schedules: { weekly_report: { cron: "0 0 * * 1", timezone: "UTC" } } },
+        },
+      },
+    });
+
+    const result = await runCli(["setup", "--name", "pulse-existing"], {
+      env: setupEnv(server, config.configDir),
+    });
+
+    expect(result.code).toBe(0);
+    const writes = server.requests.filter((r) => r.method === "PUT" && SCHEDULES_PATH.test(r.path));
+    expect(writes.map((r) => JSON.parse(r.body) as unknown)).toEqual([[{ cron: "* * * * *" }]]);
+    expect(result.stderr).toContain("up to 15 minutes");
+  });
+
+  it.each([["GET" as const], ["PUT" as const]])(
+    "saves the profile with the deployed secrets before a failing Cron Trigger %s exits non-zero",
+    async (failSchedules) => {
+      await server.close();
+      server = await startMockServer(cloudflareHandler({ failSchedules }));
+      const { admin_token: _dropped, ...withoutAdminToken } = existingProfileConfig(server.url);
+      config = await makeConfigDir("pulse-existing", {
+        ...withoutAdminToken,
+        routing: {
+          inboxes: {
+            routine: { schedules: { weekly_report: { cron: "0 0 * * 1", timezone: "UTC" } } },
+          },
+        },
+      });
+
+      const result = await runCli(["setup", "--name", "pulse-existing"], {
+        env: setupEnv(server, config.configDir),
+      });
+
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain(CRON_API_ERROR_MESSAGE);
+      expect(result.stderr).toContain("re-run the deploy");
+      // The generated admin token is in the deployed Worker, so the profile must hold it
+      const upload = scriptUploads(server)[0]!;
+      const saved = await readProfileConfig(config.configDir, "pulse-existing");
+      expect(saved["admin_token"]).toMatch(/^[0-9a-f]{64}$/);
+      expect(upload.body).toContain(saved["admin_token"]);
+      expect(saved["credential"]).toBe(savedSecrets.credential);
+    },
+  );
 
   it("resolves the profile via PULSE_PROFILE when --name is omitted", async () => {
     config = await makeConfigDir("pulse-existing", existingProfileConfig(server.url));

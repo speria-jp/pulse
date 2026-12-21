@@ -38,6 +38,10 @@ afterAll(async () => {
 const cloudflareHandler = (): MockHandler => {
   let deployId: string | null = null;
   return (req) => {
+    // No Cron Triggers registered; these tests declare no schedules
+    if (/^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+\/schedules$/.test(req.path)) {
+      return { body: { success: true, result: { schedules: [] } } };
+    }
     if (req.method === "PUT" && /^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+$/.test(req.path)) {
       deployId = req.body.match(/"name":"DEPLOY_ID","text":"([^"]+)"/)?.[1] ?? deployId;
       return { body: { success: true, result: {} } };
@@ -226,6 +230,38 @@ describe("pulse inbox create / update / delete", () => {
     expect(routing.inboxes["ci-watch"]).toEqual({
       subscribe: [{ source: "github", event_types: ["workflow_run.*"] }],
       retention_seconds: 259200,
+    });
+  });
+
+  it("update keeps the inbox's schedules", async () => {
+    const schedules = {
+      weekly_report: {
+        cron: "0 0 * * 1",
+        timezone: "UTC",
+        data: { prompt: "Summarize last week's merged PRs" },
+      },
+    };
+    config = await makeConfigDir(
+      "pulse-inbox",
+      profileConfig(server.url, {
+        inboxes: {
+          "ci-watch": { subscribe: [{ source: "github", event_types: ["push.*"] }], schedules },
+        },
+      }),
+    );
+
+    const result = await runCli(
+      ["inbox", "update", "ci-watch", "--subscribe", "github:workflow_run.*", "--no-deploy"],
+      { env: manageEnv(server, config.configDir) },
+    );
+
+    expect(result.code).toBe(0);
+    const routing = (await readRouting(config.configDir)) as {
+      inboxes: Record<string, unknown>;
+    };
+    expect(routing.inboxes["ci-watch"]).toEqual({
+      subscribe: [{ source: "github", event_types: ["workflow_run.*"] }],
+      schedules,
     });
   });
 

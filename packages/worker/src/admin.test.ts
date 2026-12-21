@@ -31,6 +31,7 @@ type AdminEnv = {
   ADMIN_TOKEN: string;
   ENCRYPTION_KEY: string;
   DEPLOY_ID?: string;
+  ROUTING_CONFIG?: string;
 };
 
 const makeRealEnv = (overrides: Partial<AdminEnv> = {}): AdminEnv => ({
@@ -709,5 +710,101 @@ describe("Bearer scheme parsing", () => {
       const res = await app.request("/admin/status", withAuth(value), env);
       expect(res.status, JSON.stringify(value)).toBe(401);
     }
+  });
+});
+
+// --- POST /admin/inboxes/:inbox/schedules/:name/trigger ---
+
+const TRIGGER_ROUTING = JSON.stringify({
+  inboxes: {
+    "manual-trigger": {
+      schedules: {
+        weekly_report: { cron: "0 0 * * 1", timezone: "UTC", data: { prompt: "summarize" } },
+      },
+    },
+    "manual-plain": { subscribe: [{ source: "github", event_types: ["*"] }] },
+  },
+});
+const TRIGGER_NOW = Date.parse("2026-12-22T03:04:05.678Z");
+
+const makeTriggerApp = (): Hono<{ Bindings: AdminEnv }> => {
+  const app = new Hono<{ Bindings: AdminEnv }>();
+  app.route("/admin", createAdminRouter({ now: () => TRIGGER_NOW }));
+  return app;
+};
+
+const postTrigger = (path: string, env: AdminEnv, headers = authHeader()): Promise<Response> =>
+  Promise.resolve(makeTriggerApp().request(path, { method: "POST", headers }, env));
+
+type TriggerResponse = {
+  inbox: string;
+  schedule: string;
+  event_id: string;
+  scheduled_at: string;
+};
+
+const triggerEnv = (): AdminEnv => makeRealEnv({ ROUTING_CONFIG: TRIGGER_ROUTING });
+
+describe("POST /admin/inboxes/:inbox/schedules/:name/trigger", () => {
+  const path = "/admin/inboxes/manual-trigger/schedules/weekly_report/trigger";
+
+  it("enqueues a manual firing and returns 201 with its event id", async () => {
+    const res = await postTrigger(path, triggerEnv());
+
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as TriggerResponse;
+    expect(body).toEqual({
+      inbox: "manual-trigger",
+      schedule: "weekly_report",
+      event_id: expect.stringMatching(/^evt_/),
+      scheduled_at: "2026-12-22T03:04:05Z",
+    });
+
+    const stub = testEnv.INBOX.get(testEnv.INBOX.idFromName("manual-trigger"));
+    const event = await stub.getEvent(body.event_id);
+    expect(event).toMatchObject({ source: "schedule", event_type: "weekly_report.fired" });
+    expect(event!.source_event_id).toMatch(/^weekly_report:manual:[0-9a-f-]{36}$/);
+    expect(JSON.parse(event!.subject)).toEqual({
+      type: "schedule",
+      name: "weekly_report",
+      scheduled_at: "2026-12-22T03:04:05Z",
+      trigger: "manual",
+    });
+  });
+
+  it("stores a new event on every call", async () => {
+    const first = (await (await postTrigger(path, triggerEnv())).json()) as TriggerResponse;
+    const second = (await (await postTrigger(path, triggerEnv())).json()) as TriggerResponse;
+
+    expect(second.event_id).not.toBe(first.event_id);
+    const stub = testEnv.INBOX.get(testEnv.INBOX.idFromName("manual-trigger"));
+    expect(await stub.getEvent(first.event_id)).not.toBeNull();
+    expect(await stub.getEvent(second.event_id)).not.toBeNull();
+  });
+
+  it.each([
+    ["an undeclared inbox", "missing", "weekly_report"],
+    ["an undeclared schedule", "manual-trigger", "missing"],
+    ["an inbox without schedules", "manual-plain", "weekly_report"],
+    ["an inherited inbox key", "constructor", "weekly_report"],
+    ["an inherited schedule key", "manual-trigger", "toString"],
+  ])("returns 404 for %s without touching a Durable Object", async (_label, inbox, name) => {
+    const env = makeMockEnv(makeMockDoStub(), { ROUTING_CONFIG: TRIGGER_ROUTING });
+
+    const res = await postTrigger(`/admin/inboxes/${inbox}/schedules/${name}/trigger`, env);
+
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { code: string }).code).toBe("not_found");
+    expect(env.INBOX.get).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 when no routing config is deployed", async () => {
+    const res = await postTrigger(path, makeRealEnv());
+    expect(res.status).toBe(404);
+  });
+
+  it("returns 401 without the admin token", async () => {
+    const res = await postTrigger(path, triggerEnv(), {});
+    expect(res.status).toBe(401);
   });
 });

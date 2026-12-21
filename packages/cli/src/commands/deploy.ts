@@ -8,6 +8,8 @@ import { loadConfig } from "../config.js";
 import {
   resolveWorkerBundle,
   deployWorker,
+  syncCronTrigger,
+  cronTriggerNote,
   generateDeployId,
   waitForDeployPropagation,
 } from "../cloudflare.js";
@@ -46,6 +48,14 @@ export const deployCommand = async (_args: string[]): Promise<void> => {
     config.routing,
   );
   process.stderr.write(`  Deploy complete: ${endpoint}\n`);
+
+  const note = cronTriggerNote(
+    await syncCronTrigger(
+      { accountId: auth.accountId, apiToken: auth.apiToken, workerName: config.worker_name },
+      config.routing,
+    ),
+  );
+  if (note !== null) process.stderr.write(`  ${note}\n`);
 
   // /admin/status echoing this deploy's DEPLOY_ID means the new version has propagated
   process.stderr.write("  Verifying Worker startup...");

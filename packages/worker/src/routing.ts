@@ -8,10 +8,14 @@
  * an inbox nothing can read.
  */
 import {
+  dueSchedules,
+  findSchedule,
   inboxRetentionSeconds,
   RoutingConfigSchema,
   selectInboxes,
+  type DueSchedule,
   type RoutingConfig,
+  type Schedule,
 } from "@pulse/shared";
 
 /**
@@ -59,3 +63,14 @@ export const isDeclaredInbox = (raw: string | undefined, name: string): boolean 
 /** The retention an inbox's alarm applies; the default when no config is deployed. */
 export const retentionSecondsFor = (raw: string | undefined, name: string | undefined): number =>
   inboxRetentionSeconds(raw ? parseRouting(raw) : undefined, name);
+
+/** The schedules one tick at `now` enqueues; none when no config is deployed. */
+export const dueSchedulesAt = (raw: string | undefined, now: number): DueSchedule[] =>
+  dueSchedules(raw ? parseRouting(raw) : undefined, now);
+
+/** A schedule the deployment declares on that inbox, or undefined. */
+export const scheduleFor = (
+  raw: string | undefined,
+  inbox: string,
+  name: string,
+): Schedule | undefined => findSchedule(raw ? parseRouting(raw) : undefined, inbox, name);

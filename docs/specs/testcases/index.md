@@ -24,6 +24,7 @@ This directory is the starting point of the implementation flow:
 - [shared.md](shared.md) — envelope and notification event schemas
 - [ingress.md](ingress.md) — webhook reception, signature verification, GitHub source adapter
 - [inbox-store.md](inbox-store.md) — enqueue / dedup / lease / ack / retry / retention
+- [schedule.md](schedule.md) — schedule firing from the Cron Trigger
 - [consumer-api.md](consumer-api.md) — the consumer API (authentication, long poll, error format)
 - [setup.md](setup.md) — admin API, GitHub App Manifest flow (connect), credential storage
 - [cli.md](cli.md) — the pulse CLI commands
