@@ -230,6 +230,32 @@ The Cloudflare API is mocked (verifies that deploy is actually run).
 - An invalid `--subscribe` format (no source, invalid pattern) exits with an error without
   changing the config
 
+## pulse schedule list
+
+- Lists every schedule in the local profile config, one line of JSONL per schedule, in config
+  order across inboxes, with `inbox`, `schedule`, `cron`, `timezone`, `local_time_zone` and the
+  next three times; an inbox without schedules contributes nothing
+- Evaluates `cron` in UTC and shows each time in UTC and in the process's zone, with its weekday:
+  under `TZ=Asia/Tokyo`, `0 23 * * 1` gives Monday 23:00 UTC and Tuesday 08:00 +09:00
+- The next times are strictly after now (`PULSE_SCHEDULE_NOW`): at Monday 00:00 UTC, `0 0 * * 1`
+  starts with the following Monday
+- Local times use the offset in effect at each instant: under `TZ=America/New_York`, a daily
+  12:00 UTC schedule shows 07:00 -05:00 before the March daylight saving change and 08:00 -04:00
+  after it, with `utc` unchanged
+- Under an unknown `TZ`, `local_time_zone` is still a string and local times are shown in UTC
+  (`local` ends in `+00:00`)
+- Makes no request to the Worker, and does not show `data`
+- With no `routing`, or with inboxes but no schedules, writes nothing to stdout, notes it on
+  stderr, and exits 0
+- A `PULSE_SCHEDULE_NOW` that does not parse, or has no `Z` or offset, exits non-zero
+- An extra argument exits non-zero
+- `pulse schedule --help` and `pulse schedule list --help` print the usage to stderr and exit 0,
+  without a profile;
+  the usage says `data` is a plain text binding visible in the Cloudflare dashboard and must not
+  hold a secret, and that `list` reads the local profile config
+- `pulse schedule` with no subcommand, or an unknown one, prints the usage and exits non-zero
+- `pulse --help` lists the `schedule` command
+
 ## pulse run
 
 - Missing, malformed or out-of-range max or timeout values exit 1 locally and identify the option

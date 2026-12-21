@@ -62,7 +62,8 @@ An inbox may omit `subscribe`; commands that rewrite the profile (`pulse inbox c
 
 Schedules (`architecture.md` §3.2) are declared here, on the inbox that receives them, and applied
 with `pulse deploy`. `cron` is evaluated in UTC and `timezone` must be `"UTC"`: the example fires
-on Monday at 00:00 UTC, which is 09:00 in Asia/Tokyo. A schedule's `data` travels in the same plain
+on Monday at 00:00 UTC, which is 09:00 in Asia/Tokyo; `pulse schedule list` (§4.4) shows each
+schedule's next times in UTC and in local time. A schedule's `data` travels in the same plain
 text binding as the rest of `routing` and is readable in the Cloudflare dashboard: never put a
 secret in it (`security.md` §2.1).
 
@@ -418,7 +419,7 @@ pulse inbox delete ci-watch
   config as an explicit rule (subscribing to `*` on all sources) before the change is
   applied (this prevents the default inbox from suddenly receiving nothing)
 
-## 4.3 Selecting an inbox (--inbox)
+### 4.3 Selecting an inbox (--inbox)
 
 Every command that uses the consumer API can select its target inbox via the `--inbox
 <name>` global option (defaults to the config's `inbox`, itself defaulting to `default`). It
@@ -430,6 +431,51 @@ deployment, not the local profile, so a name added with `pulse inbox create --no
 profile copied to a machine whose instance is behind — is rejected until `pulse deploy` runs.
 That is the intended reading: without the check the name would silently address an inbox that
 nothing writes to.
+
+### 4.4 Schedules (pulse schedule)
+
+Schedules are declared on inboxes in the profile config (§1.1, `architecture.md` §3.2) and applied
+with `pulse deploy`; no command edits them.
+
+```console
+pulse schedule list
+```
+
+The global `--inbox` option (§4.3) does not apply to `pulse schedule`.
+
+`pulse schedule --help` (or `-h` anywhere after `schedule`) prints the usage to stderr and exits 0;
+a missing or unknown subcommand prints it and exits 1. The usage says that a schedule's `data` is
+stored in a plain text Worker binding, readable in the Cloudflare dashboard, and must never hold a
+secret (`security.md` §2.1).
+
+#### pulse schedule list
+
+Lists the schedules in the **local profile config**, not the deployed one, and makes no request: a
+schedule added to config.json is listed before `pulse deploy` applies it, and one removed from it
+is no longer listed although the deployed Worker fires it until the next deploy. One line of JSONL
+per schedule, inboxes and schedules in config order:
+
+```json
+{"inbox":"routine","schedule":"weekly_report","cron":"0 0 * * 1","timezone":"UTC","local_time_zone":"Asia/Tokyo","next_runs":[{"utc":"2026-12-28T00:00:00Z","local":"2026-12-28T09:00:00+09:00","local_weekday":"Mon"},{"utc":"2027-01-04T00:00:00Z","local":"2027-01-04T09:00:00+09:00","local_weekday":"Mon"},{"utc":"2027-01-11T00:00:00Z","local":"2027-01-11T09:00:00+09:00","local_weekday":"Mon"}]}
+```
+
+- `next_runs` holds the next three scheduled times after now, evaluated in UTC by the same code the
+  Worker fires with. `cron` is never evaluated in the local zone
+- Each time is shown in UTC (`utc`, formatted as `scheduled_at` is, `events.md` §8) and in this
+  machine's time zone: `local` is ISO 8601 with the offset in effect at that instant, and
+  `local_weekday` is `Sun` to `Sat`. The local fields exist to catch conversion mistakes: Tuesday
+  08:00 in Asia/Tokyo is `0 23 * * 1`, and a `cron` written as `0 8 * * 2` instead shows a `local`
+  time of 17:00. In a zone with daylight saving time, `local` shifts by an hour across a change
+  while `utc` does not (`architecture.md` §3.2)
+- `local_time_zone` names that zone: the one Node resolves for the process (`TZ`, else the
+  operating system's setting), or `Etc/Unknown` when it resolves none, as for an unknown `TZ`;
+  local times are then shown in UTC
+- `data` is not shown; it is in config.json
+- With no schedule declared (no `routing`, or no inbox with `schedules`), nothing is written to
+  stdout, a note goes to stderr, and the exit code is 0
+- `PULSE_SCHEDULE_NOW` replaces the current time, for the test suite. It must be an ISO 8601 time
+  with `Z` or an explicit offset (`2026-12-21T00:00:00Z`); any other value is an error, including
+  one without an offset, which would otherwise be read in the local zone and move with `TZ`
 
 ---
 

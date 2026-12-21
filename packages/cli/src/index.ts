@@ -12,6 +12,7 @@ import { setupCommand } from "./commands/setup.js";
 import { deployCommand } from "./commands/deploy.js";
 import { connectCommand } from "./commands/connect.js";
 import { profileCommand } from "./commands/profile.js";
+import { scheduleCommand } from "./commands/schedule.js";
 
 const USAGE = `Usage: pulse <command> [options]
 
@@ -26,6 +27,7 @@ Commands:
   retry       Report a retryable failure
   event show  Show event details
   inbox       Show inbox info
+  schedule    List the schedules in the profile config
   run         lease → run command → ack/retry
   next        Wait for and fetch one event
 
@@ -115,7 +117,11 @@ const main = async (): Promise<void> => {
     return profileCommand(args.slice(1));
   }
 
-  // Commands other than setup / deploy / connect / profile need the config file for the API client
+  if (command === "schedule") {
+    return scheduleCommand(args.slice(1));
+  }
+
+  // Commands other than setup / deploy / connect / profile / schedule need the config file for the API client
   const config = await loadConfig();
   if (inboxOverride !== undefined) {
     config.inbox = inboxOverride;
