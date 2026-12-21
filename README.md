@@ -191,7 +191,7 @@ pulse schedule trigger routine weekly_report  # fire it now, to test the consume
 
 `pulse schedule list` reads your local profile config, so you can check a UTC conversion before
 deploying it; `trigger` fires what is deployed. **Never put a secret in `data`**: it is stored in a
-plain-text Worker binding that anyone who can view the Worker in the Cloudflare dashboard can read.
+plain text Worker binding that anyone who can view the Worker in the Cloudflare dashboard can read.
 
 ## Sources
 

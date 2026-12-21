@@ -305,6 +305,49 @@ describe("pulse schedule trigger", () => {
     expect(result.stderr).toContain("401");
   });
 
+  it("quotes only the start of a long 5xx body, as an edge HTML page is long", async () => {
+    const page = `<html><body>${"<p>Bad gateway from the edge</p>".repeat(100)}</body></html>`;
+    respond = () => ({ status: 502, body: page });
+
+    const result = await trigger(["routine", "weekly_report"]);
+
+    expect(page.length).toBeGreaterThan(1000);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("502");
+    expect(result.stderr).toContain(page.slice(0, 200));
+    expect(result.stderr).not.toContain(page.slice(0, 400));
+  });
+
+  it("exits non-zero on a success response that is not JSON", async () => {
+    respond = () => ({ status: 201, body: "<html>created</html>" });
+
+    const result = await trigger(["routine", "weekly_report"]);
+
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("Unexpected response");
+  });
+
+  it("exits non-zero with a message on a network failure", async () => {
+    // Learn a free port, then close the server so the request is refused
+    const probe = await startMockServer(() => ({ body: {} }));
+    const port = Number(new URL(probe.url).port);
+    await probe.close();
+    await config.cleanup();
+    config = await makeConfigDir("test", {
+      ...consumerConfig(`http://127.0.0.1:${port}`),
+      admin_token: ADMIN_TOKEN,
+      routing: ROUTING,
+    });
+
+    const result = await trigger(["routine", "weekly_report"]);
+
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr.trim()).not.toBe("");
+  });
+
   it("exits non-zero on a success response of the wrong shape", async () => {
     respond = () => ({ status: 201, body: { ok: true } });
 

@@ -455,7 +455,8 @@ secret (`security.md` §2.1).
 Lists the schedules in the **local profile config**, not the deployed one, and makes no request: a
 schedule added to config.json is listed before `pulse deploy` applies it, and one removed from it
 is no longer listed although the deployed Worker fires it until the next deploy. One line of JSONL
-per schedule, inboxes and schedules in config order:
+per schedule, inboxes and schedules in the config's key order (JavaScript object order, so
+integer-like names come first, ascending):
 
 ```json
 {"inbox":"routine","schedule":"weekly_report","cron":"0 0 * * 1","timezone":"UTC","local_time_zone":"Asia/Tokyo","next_runs":[{"utc":"2026-12-28T00:00:00Z","local":"2026-12-28T09:00:00+09:00","local_weekday":"Mon"},{"utc":"2027-01-04T00:00:00Z","local":"2027-01-04T09:00:00+09:00","local_weekday":"Mon"},{"utc":"2027-01-11T00:00:00Z","local":"2027-01-11T09:00:00+09:00","local_weekday":"Mon"}]}
@@ -498,8 +499,9 @@ unlike `list`. The event is marked `trigger: "manual"` and does not affect the c
   saying so; when the local profile config does declare it, the message tells the user to run
   `pulse deploy`, and otherwise that the local config does not declare it either. A Worker
   deployed before this endpoint existed also answers 404, and `pulse deploy` fixes that too
-- Any other failure (401, 5xx, a response that does not match the API's shape) exits 1 with the
-  status
+- Any other failure (401, 5xx, a response that does not match the API's shape, a network failure)
+  exits 1 with the status where there is one. A response body quoted in the message is cut to its
+  first 200 characters, as a 5xx from the Cloudflare edge is a full HTML page
 
 ---
 

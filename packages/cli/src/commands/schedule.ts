@@ -36,6 +36,9 @@ view the Worker in the Cloudflare dashboard can read: never put a secret in it.
 
 const NEXT_RUNS = 3;
 
+// A 5xx from the Cloudflare edge is a whole HTML page; as in api-client.ts, quote only the start
+const MAX_ERROR_DETAIL = 200;
+
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
 export const scheduleCommand = async (args: string[]): Promise<void> => {
@@ -192,7 +195,9 @@ const scheduleTrigger = async (args: string[]): Promise<void> => {
   }
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
-    throw new Error(`Failed to trigger the schedule (${res.status}): ${detail}`);
+    throw new Error(
+      `Failed to trigger the schedule (${res.status}): ${detail.slice(0, MAX_ERROR_DETAIL)}`,
+    );
   }
 
   const parsed = ScheduleTriggerResponseSchema.safeParse(await res.json().catch(() => null));

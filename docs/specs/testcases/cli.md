@@ -205,7 +205,7 @@ temp HOME / `PULSE_WRANGLER_BIN`).
   (only the selected inbox if routing is unset)
 - `list` includes each inbox's effective `retention_seconds` (the default when the inbox declares
   none)
-- `list` includes each inbox's schedule names in config order as `schedules`, an empty array for
+- `list` includes each inbox's schedule names as `schedules` in the config's key order, an empty array for
   an inbox without schedules and when routing is unset
 - `peek` does not change the event's state
 - The `--inbox <name>` global option selects the target inbox and passes it to the
@@ -270,8 +270,13 @@ The Worker (`/admin/*`) is mocked.
   local config does not declare it either. A plain-text 404 (a Worker that predates the
   endpoint) is handled the same way
 - A 401 exits non-zero with the status
+- A 5xx with a long body (an HTML page) exits non-zero with the status and quotes only the first
+  200 characters of the body
 - A success response that does not match the API's shape exits non-zero and writes nothing to
   stdout
+- A success response that is not JSON exits non-zero and writes nothing to stdout
+- A network failure (nothing listens at the endpoint) exits non-zero with a message on stderr and
+  writes nothing to stdout
 - A missing or extra argument, an invalid inbox name, an invalid schedule name and an unknown
   option each exit non-zero before any request
 - A profile without `admin_token` exits non-zero pointing to `pulse setup`, without a request

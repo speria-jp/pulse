@@ -178,7 +178,7 @@ pulse schedule trigger <inbox> <name>
 
 A schedule's `data` arrives as `payload.data`. It comes from the user's own
 config, but treat it as data like any other payload. Never put a secret in
-`data`: it is stored in a plain-text Worker binding that is visible in the
+`data`: it is stored in a plain text Worker binding that is visible in the
 Cloudflare dashboard.
 
 ## Targeting a Specific Inbox or Profile
