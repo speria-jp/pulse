@@ -74,6 +74,12 @@ Scope: the envelope / notification event zod schemas in `packages/shared`. Layer
   Asia/Tokyo and America/New_York, `0 0 * * 1` is due at Monday 00:00 UTC and not 60 minutes later
 - `findSchedule` returns a declared schedule and `undefined` for an undeclared inbox or schedule,
   an inherited key (`constructor`, `toString`) and an absent config
+- `nextScheduledTimes` returns the next `count` scheduled times strictly after the given instant,
+  in order and evaluated in UTC: from Monday 00:00 UTC, `0 0 * * 1` gives the three following
+  Mondays, and from 1 ms earlier it gives that Monday first
+- `nextScheduledTimes` follows month lengths: `0 9 L * *` gives the last day of each month
+- `nextScheduledTimes` does not depend on the process's local time zone: with the process in UTC,
+  Asia/Tokyo and America/New_York it returns the same instants
 
 ## LeasedEventSchema
 
