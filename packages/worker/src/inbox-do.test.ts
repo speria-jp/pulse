@@ -695,6 +695,10 @@ const grantExpiredLease = async (
   return id;
 };
 
+const named = (name: string): DurableObjectStub<InboxDO> =>
+  env.INBOX.get(env.INBOX.idFromName(name));
+const ageSeconds = (seconds: number) => Date.now() - seconds * 1000 - 60_000;
+
 describe("retention", () => {
   it.each([1, DEFAULTS.max_attempts])(
     "deletes expired old leases after %i grants without polling",
@@ -727,6 +731,31 @@ describe("retention", () => {
       ),
     ).toEqual({ status, lease_id: null, lease_expires_at: null });
     expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).not.toBeNull();
+  });
+
+  it("applies the inbox's declared retention_seconds", async () => {
+    const stub = named("retention-long");
+    const { event_id: kept } = await stub.enqueue(
+      makeEnvelope({ source_event_id: "kept" }),
+      ageSeconds(DEFAULTS.retention_seconds),
+    );
+    const { event_id: gone } = await stub.enqueue(
+      makeEnvelope({ source_event_id: "gone" }),
+      ageSeconds(172800),
+    );
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await stub.getEvent(kept)).not.toBeNull();
+    expect(await stub.getEvent(gone)).toBeNull();
+  });
+
+  it("uses the default retention for an undeclared inbox", async () => {
+    const stub = named("retention-undeclared");
+    const { event_id: id } = await stub.enqueue(
+      makeEnvelope({ source_event_id: "old" }),
+      ageSeconds(DEFAULTS.retention_seconds),
+    );
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await stub.getEvent(id)).toBeNull();
   });
 
   it("deletes pending events past retention_seconds from both events and event_payloads", async () => {

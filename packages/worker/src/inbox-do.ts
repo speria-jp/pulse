@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { DEFAULTS } from "@pulse/shared";
 import type { Envelope, LeasedEvent, EventStatus, GithubOwnerType } from "@pulse/shared";
 import { timingSafeEqual } from "./auth.js";
+import { retentionSecondsFor } from "./routing.js";
 
 const INIT_SQL = `
 CREATE TABLE IF NOT EXISTS events (
@@ -26,6 +27,14 @@ CREATE TABLE IF NOT EXISTS event_payloads (
   payload   TEXT NOT NULL
 );
 `;
+
+/**
+ * DO storage key holding this inbox's name. The alarm runs without a request, and
+ * nothing guarantees `ctx.id.name` there, so the name is captured from an enqueue —
+ * which always arrives through `idFromName(inbox)` — and read back by the alarm.
+ * Only an enqueue arms the alarm, so the name is recorded before the first pass.
+ */
+const INBOX_NAME_KEY = "inbox_name";
 
 // How often the retention pass runs (architecture.md §4.6).
 const RETENTION_INTERVAL_MS = 5 * 60 * 1000;
@@ -93,6 +102,7 @@ type Env = Record<string, unknown>;
 
 export class InboxDO extends DurableObject<Env> {
   private initialized = false;
+  private nameRecorded = false;
   private sql: SqlStorage;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -106,10 +116,20 @@ export class InboxDO extends DurableObject<Env> {
     this.initialized = true;
   }
 
+  private async recordName(): Promise<void> {
+    if (this.nameRecorded) return;
+    const name = this.ctx.id.name;
+    if (name !== undefined && (await this.ctx.storage.get<string>(INBOX_NAME_KEY)) !== name) {
+      await this.ctx.storage.put(INBOX_NAME_KEY, name);
+    }
+    this.nameRecorded = true;
+  }
+
   // --- enqueue ---
 
   async enqueue(event: Envelope, now?: number): Promise<EnqueueResult> {
     this.ensureSchema();
+    await this.recordName();
     const ts = now ?? Date.now();
     const id = generateId();
     const subjectJson = JSON.stringify(event.subject);
@@ -640,7 +660,13 @@ export class InboxDO extends DurableObject<Env> {
     this.ensureSchema();
     const now = Date.now();
     this.recoverExpiredLeases(now);
-    const cutoff = now - DEFAULTS.retention_seconds * 1000;
+    const name = await this.ctx.storage.get<string>(INBOX_NAME_KEY);
+    const routing = this.env["ROUTING_CONFIG"];
+    const retentionSeconds = retentionSecondsFor(
+      typeof routing === "string" ? routing : undefined,
+      name,
+    );
+    const cutoff = now - retentionSeconds * 1000;
 
     // Delete payloads explicitly instead of relying on the FK ON DELETE CASCADE,
     // so the cleanup does not depend on the SQLite foreign_keys pragma state.
@@ -665,6 +691,8 @@ export class InboxDO extends DurableObject<Env> {
         JSON.stringify({
           event: "retention_cleanup",
           do_id: this.ctx.id.toString(),
+          inbox: name ?? null,
+          retention_seconds: retentionSeconds,
           deleted_count: deletedCount,
           cutoff_epoch: cutoff,
         }),
