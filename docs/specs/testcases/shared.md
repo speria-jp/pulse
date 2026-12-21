@@ -61,6 +61,12 @@ Scope: the envelope / notification event zod schemas in `packages/shared`. Layer
 - `dueSchedules` returns, per schedule, the latest scheduled time in (now − 60 min, now], evaluated
   in UTC: a time equal to `now` is included, one exactly 60 minutes earlier is not, a future one
   is not, and only the latest of several is returned
+- `dueSchedules` returns a due schedule only when the whole minutes elapsed since its scheduled
+  time are a retry offset (0, 1, 2, 4, 8, 15, 30, 59): a weekly schedule is due at each of them
+  and not at 3, 5, 14 or 31
+- The offset filter applies to the latest scheduled time alone, with no fallback to an older one:
+  `*/5 * * * *` returns nothing at T+3 (T being a scheduled time) and returns T at T+4
+- An every-minute schedule is due at every tick, for that same minute
 - `dueSchedules` returns one entry per due schedule across inboxes, none for an inbox without
   schedules, and none without a config
 - `0 9 31 * *` does not fire in February

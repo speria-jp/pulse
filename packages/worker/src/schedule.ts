@@ -78,9 +78,9 @@ const dueAt = (env: ScheduleEnv, now: number): DueSchedule[] => {
  * Every due schedule is attempted, as in ingress fan-out (architecture.md §3.1): a
  * loop that stopped at the first failure would hold back every schedule after it.
  * Failures are logged per schedule and then reported by rejecting, so the invocation
- * shows as failed. The repair is the next tick, which finds the same scheduled time
- * in its lookback window; the `{name}:{scheduled_at}` dedup key makes that retry
- * write only what is missing.
+ * shows as failed. The repair is the next retry offset (`SCHEDULE_RETRY_OFFSETS_MINUTES`),
+ * a tick that finds the same scheduled time in its lookback window; the
+ * `{name}:{scheduled_at}` dedup key makes that retry write only what is missing.
  */
 export const fireDueSchedules = async (env: ScheduleEnv, now: number): Promise<void> => {
   const due = dueAt(env, now);

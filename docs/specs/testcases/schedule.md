@@ -11,8 +11,9 @@ passed explicitly. The evaluation itself is covered in [shared.md](shared.md).
   trigger: "cron" }`, payload `{ schedule: { name, cron, timezone }, scheduled_at, data }`
 - `data` is `null` in the payload when the schedule declares none
 - Repeated ticks that see the same scheduled time store one event
-- An event acked within the window is not enqueued again by later ticks
-- A tick 45 minutes late still enqueues the scheduled time (the window repairs missed ticks)
+- An event acked within the window is not enqueued again by a later retry offset
+- A tick 30 minutes late still enqueues the scheduled time (a later retry offset repairs missed
+  ticks)
 - An inbox without schedules is untouched
 - Without a deployed routing config, a tick touches no Durable Object
 - `schedule_fired` is logged once per stored event, not on a deduplicated repeat

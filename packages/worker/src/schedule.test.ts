@@ -89,16 +89,16 @@ describe("fireDueSchedules", () => {
     await fireDueSchedules(envWith(routing), MONDAY_MIDNIGHT_UTC);
     const [event] = (await stub.claimNext({})) as LeasedEvent[];
     await stub.ack(event!.id, event!.lease_id);
-    await fireDueSchedules(envWith(routing), MONDAY_MIDNIGHT_UTC + 5 * MINUTE);
+    await fireDueSchedules(envWith(routing), MONDAY_MIDNIGHT_UTC + 4 * MINUTE);
 
     const events = await stub.peek({});
     expect(events.map((e) => e.status)).toEqual(["completed"]);
   });
 
-  it("catches up on a missed tick within the lookback window", async () => {
+  it("catches up on a missed tick at a later retry offset", async () => {
     const routing = { inboxes: { "fire-late": { schedules: { weekly_report: weekly } } } };
 
-    await fireDueSchedules(envWith(routing), MONDAY_MIDNIGHT_UTC + 45 * MINUTE);
+    await fireDueSchedules(envWith(routing), MONDAY_MIDNIGHT_UTC + 30 * MINUTE);
 
     expect(await inboxStub("fire-late").peek({})).toHaveLength(1);
   });

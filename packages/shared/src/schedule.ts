@@ -27,6 +27,18 @@ export const SCHEDULE_DATA_MAX_BYTES = 4096;
 /** How far back each tick looks for a scheduled time (architecture.md §3.2). */
 export const SCHEDULE_LOOKBACK_SECONDS = 3600;
 
+/**
+ * The whole minutes after a scheduled time at which a tick enqueues it again, as a
+ * retry (architecture.md §3.2). Nothing is stored, so a retry is simply a later tick
+ * that finds the same scheduled time; the `{name}:{scheduled_at}` dedup key keeps one
+ * copy. The offsets are spaced out because every retry is a Durable Object request:
+ * retrying on each tick of the lookback window would cost 60 requests per firing, and
+ * the Workers Free plan's daily request quota is shared with webhook ingress. 59 is
+ * the last minute inside the lookback window, so the last retry is as late as the
+ * window allows. At most 8 requests per scheduled time.
+ */
+export const SCHEDULE_RETRY_OFFSETS_MINUTES: readonly number[] = [0, 1, 2, 4, 8, 15, 30, 59];
+
 /** A schedule name is the entity half of its `event_type` (`{name}.fired`, events.md §4). */
 export const SCHEDULE_NAME_PATTERN = /^[a-z0-9_]{1,64}$/;
 
@@ -138,7 +150,10 @@ export type DueSchedule = {
 
 /**
  * What one tick at `now` enqueues (architecture.md §3.2): for each schedule, the
- * latest scheduled time in (now − lookback, now], if there is one.
+ * latest scheduled time in (now − lookback, now], if there is one and the whole
+ * minutes elapsed since it are a retry offset. The latest time is picked first and the
+ * offset filter applies to it alone: a tick that is not an offset of the latest time
+ * returns nothing for the schedule, not an older time.
  */
 export const dueSchedules = (config: RoutingConfig | undefined, now: number): DueSchedule[] => {
   if (config === undefined) return [];
@@ -151,7 +166,12 @@ export const dueSchedules = (config: RoutingConfig | undefined, now: number): Du
       const [latest] = cronOf(schedule.cron).previousRuns(1, new Date(now + 1));
       if (latest === undefined) continue;
       const at = latest.getTime();
-      if (at > lookbackStart && at <= now) {
+      const elapsedMinutes = Math.floor((now - at) / 60_000);
+      if (
+        at > lookbackStart &&
+        at <= now &&
+        SCHEDULE_RETRY_OFFSETS_MINUTES.includes(elapsedMinutes)
+      ) {
         due.push({ inbox, name, schedule, scheduled_at: toScheduleTimestamp(at) });
       }
     }

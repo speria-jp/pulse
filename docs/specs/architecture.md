@@ -195,37 +195,64 @@ interchangeable (§3) still applies, so mix them only when one consumer handles 
 
 **Firing model.** The Worker carries a single Cron Trigger, `* * * * *`, and only while at least
 one schedule is declared (`pulse deploy` registers and removes it, `cli.md` §2.2). On every tick,
-with `now` the tick's scheduled time, the Worker evaluates every schedule and enqueues, for each,
-the **latest scheduled time in the lookback window (now − 60 minutes, now]**, if there is one.
+with `now` the tick's scheduled time, the Worker evaluates every schedule. For each, it takes the
+**latest scheduled time in the lookback window (now − 60 minutes, now]**, if there is one, and
+enqueues it only when the whole minutes elapsed since that time are one of the **retry offsets
+0, 1, 2, 4, 8, 15, 30 and 59**. On any other tick the schedule is skipped.
 
 - The event's `source_event_id` is `{name}:{scheduled time}`, the time in ISO 8601 UTC at seconds
-  precision (`weekly_report:2026-12-21T00:00:00Z`). Every tick inside the window enqueues the same
-  scheduled time, and `UNIQUE(source, source_event_id)` (§4.3) keeps one copy: a repeated enqueue
-  is a repair, not a duplicate, the same structure as fan-out redelivery (§3.1)
-- No firing state is stored. A tick that is missed or fails is repaired by any later tick inside
-  the window
-- Only the latest scheduled time is enqueued, so one tick's work does not grow with a schedule's
-  frequency. The cost is that a schedule more frequent than hourly loses intermediate times when
-  ticks are missed; the intended use is daily, weekly and monthly work
+  precision (`weekly_report:2026-12-21T00:00:00Z`). Every retry of a scheduled time enqueues the
+  same one, and `UNIQUE(source, source_event_id)` (§4.3) keeps one copy: a repeated enqueue is a
+  repair, not a duplicate, the same structure as fan-out redelivery (§3.1)
+- No firing state is stored. The offsets are spaced out because each enqueue is a Durable Object
+  request, and repeating it on every tick of the window would cost 60 of them per firing. A
+  scheduled time is enqueued at most 8 times (offset 59 is the last minute inside the window), and
+  an outage shorter than about an hour is still repaired: a tick that is missed or fails is
+  covered by a later offset
+- Only the latest scheduled time is enqueued, and the offset filter applies to that one time alone:
+  a tick that is not an offset of the latest time does not fall back to an older one. So one
+  tick's work does not grow with a schedule's frequency, and a schedule more frequent than hourly
+  loses intermediate times when ticks are missed; the intended use is daily, weekly and monthly
+  work
 - Every due schedule is attempted. One that fails to enqueue is logged (`schedule_fire_failed`)
-  and does not hold back the others; the tick then reports failure, and the next tick retries
+  and does not hold back the others; the tick then reports failure, and the next retry offset
+  tries again
 - A routing configuration that does not parse fails the whole tick: it logs `schedule_tick_failed`
   and enqueues nothing. The CLI validates before deploying, so this means a broken deployment, as
-  it does for ingress (§3.1); after a fixed deploy, the next tick inside the window enqueues what
-  the failed ticks missed
+  it does for ingress (§3.1); after a fixed deploy, the next retry offset inside the window
+  enqueues what the failed ticks missed
 - The retention minimum (7200 seconds, §4.6) is longer than the window, so an event's
   deduplication row outlives every tick that could enqueue its scheduled time again. An acked
   event stays as `completed` until retention removes it, so acking does not re-arm it
 
-Known behaviors, both consequences of the window, accepted rather than worked around:
+**Short intervals.** A scheduled time can be retried only until the schedule's next scheduled
+time, because the latest time wins. An every-minute schedule therefore gets no retry at all: each
+tick enqueues that same minute, once. An every-5-minute schedule gets retries at +1, +2 and +4
+minutes, and its offsets from +8 on belong to later times that are never reached. Each enqueue is
+a Durable Object request, so a rough guide to the cost of one schedule, at up to 8 requests per
+firing:
 
-- A deploy that adds a schedule can fire it right away for a scheduled time up to 60 minutes in
-  the past (adding "every day at 09:00 UTC" at 09:30 UTC fires the 09:00 event at about 09:31)
+| Schedule | Durable Object requests per day |
+|---|---|
+| hourly | about 192 (8 per firing) |
+| every 15 minutes | about 480 (5 per firing) |
+| every 5 minutes | about 1,152 (4 per firing) |
+| every minute | 1,440 (1 per firing) |
+
+The Workers Free plan allows 100,000 Durable Object requests per day, shared with webhook
+ingress: many schedules that fire hourly or more often can use up the quota and make ingress
+fail.
+
+Known behaviors, all consequences of the window, accepted rather than worked around:
+
+- A deploy that adds a schedule can fire it for a scheduled time up to 60 minutes in the past, at
+  the next retry offset of that time (adding "every day at 09:00 UTC" at 09:25 UTC fires the 09:00
+  event at 09:30, its +30 offset)
 - Renaming a schedule within 60 minutes after it fired changes its deduplication key, so that
   scheduled time can fire again under the new name
 - Changing a schedule's `cron` within 60 minutes after it fired can fire it again: a schedule that
   fired at 09:00 and is redeployed at 09:20 as `15 9 * * *` has a new key, `name:…T09:15:00Z`,
-  which is due at once
+  which is enqueued at its next retry offset (09:23, its +8)
 
 A schedule can also be fired on demand through the admin API (`api.md` §4). That enqueues a
 separate event marked `trigger: "manual"` and does not affect the cron firings.

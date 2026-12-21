@@ -180,8 +180,38 @@ describe("dueSchedules", () => {
     ]);
   });
 
-  it("keeps returning it for the rest of the lookback window", () => {
-    expect(dueSchedules(config, at(monday9am) + 59 * MINUTE)).toHaveLength(1);
+  it.each([0, 1, 2, 4, 8, 15, 30, 59])("is due %i minutes after the scheduled time", (elapsed) => {
+    expect(dueSchedules(config, at(monday9am) + elapsed * MINUTE)).toEqual([
+      expect.objectContaining({ name: "weekly_report", scheduled_at: monday9am }),
+    ]);
+  });
+
+  it.each([3, 5, 14, 31])("is not due %i minutes after the scheduled time", (elapsed) => {
+    expect(dueSchedules(config, at(monday9am) + elapsed * MINUTE)).toEqual([]);
+  });
+
+  it("counts whole elapsed minutes, so a tick a few seconds into minute 4 is due", () => {
+    expect(dueSchedules(config, at(monday9am) + 4 * MINUTE + 5_000)).toHaveLength(1);
+    expect(dueSchedules(config, at(monday9am) + 3 * MINUTE + 59_999)).toEqual([]);
+  });
+
+  it("does not fall back to an older scheduled time when the latest is not at an offset", () => {
+    const every5 = configOf({ every_5: { cron: "*/5 * * * *", timezone: "UTC" } });
+    const t = at("2026-12-21T10:05:00Z");
+    expect(dueSchedules(every5, t + 3 * MINUTE)).toEqual([]);
+    expect(dueSchedules(every5, t + 4 * MINUTE)).toEqual([
+      expect.objectContaining({ name: "every_5", scheduled_at: "2026-12-21T10:05:00Z" }),
+    ]);
+  });
+
+  it("is due at every tick of an every-minute schedule, for that same minute", () => {
+    const every = configOf({ every_minute: { cron: "* * * * *", timezone: "UTC" } });
+    for (const minute of [0, 1, 2, 3, 17, 59]) {
+      const tick = at("2026-12-21T10:00:00Z") + minute * MINUTE;
+      expect(dueSchedules(every, tick)).toEqual([
+        expect.objectContaining({ scheduled_at: toScheduleTimestamp(tick) }),
+      ]);
+    }
   });
 
   it("excludes a scheduled time exactly 60 minutes ago", () => {
