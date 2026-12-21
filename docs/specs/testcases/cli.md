@@ -188,6 +188,8 @@ temp HOME / `PULSE_WRANGLER_BIN`).
 - `list` shows each inbox's counts (pending / leased / dead letter)
 - `list` shows every inbox declared in the routing config, one inbox per line
   (only the selected inbox if routing is unset)
+- `list` includes each inbox's effective `retention_seconds` (the default when the inbox declares
+  none)
 - `peek` does not change the event's state
 - The `--inbox <name>` global option selects the target inbox and passes it to the
   API as the `inbox` query parameter (shared by consumer commands such as listen / peek)
@@ -203,6 +205,7 @@ The Cloudflare API is mocked (verifies that deploy is actually run).
 - `create` on a profile with no routing set materializes the implicit default catch-all
   as an explicit rule in the config before adding the new one
 - `update` replaces the subscribe rules and runs deploy
+- `update` keeps the inbox's `retention_seconds`
 - `update` with a nonexistent name exits with an error, telling the user to use create
 - `delete` removes the inbox from routing and runs deploy, telling the user that
   remaining events will be cleared by retention

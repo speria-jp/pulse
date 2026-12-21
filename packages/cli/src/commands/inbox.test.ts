@@ -105,4 +105,29 @@ describe("pulse inbox", () => {
       .map((r) => r.url.searchParams.get("inbox"));
     expect(inboxParams).toEqual(["default", "ci-watch"]);
   });
+
+  it("list shows each inbox's effective retention_seconds", async () => {
+    await config.cleanup();
+    config = await makeConfigDir("test", {
+      ...consumerConfig(server.url),
+      routing: {
+        inboxes: {
+          long: { subscribe: [], retention_seconds: 259200 },
+          plain: { subscribe: [] },
+        },
+      },
+    });
+
+    const result = await runCli(["inbox", "list"], {
+      env: { PULSE_CONFIG_DIR: config.configDir },
+    });
+
+    expect(result.code).toBe(0);
+    const lines = result.stdout
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.find((l) => l["inbox"] === "long")!["retention_seconds"]).toBe(259200);
+    expect(lines.find((l) => l["inbox"] === "plain")!["retention_seconds"]).toBe(86400);
+  });
 });

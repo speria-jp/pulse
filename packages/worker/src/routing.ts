@@ -7,7 +7,12 @@
  * failure mode — a name only one side accepts is either an inbox nothing writes to or
  * an inbox nothing can read.
  */
-import { RoutingConfigSchema, selectInboxes, type RoutingConfig } from "@pulse/shared";
+import {
+  inboxRetentionSeconds,
+  RoutingConfigSchema,
+  selectInboxes,
+  type RoutingConfig,
+} from "@pulse/shared";
 
 /**
  * The inbox every event routes to when no config is deployed (architecture.md §3.1),
@@ -50,3 +55,7 @@ export const isDeclaredInbox = (raw: string | undefined, name: string): boolean 
   if (!raw) return name === IMPLICIT_INBOX;
   return Object.hasOwn(parseRouting(raw).inboxes, name);
 };
+
+/** The retention an inbox's alarm applies; the default when no config is deployed. */
+export const retentionSecondsFor = (raw: string | undefined, name: string | undefined): number =>
+  inboxRetentionSeconds(raw ? parseRouting(raw) : undefined, name);

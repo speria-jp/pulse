@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { DEFAULTS } from "@pulse/shared";
 import type { Envelope, LeasedEvent, EventStatus, GithubOwnerType } from "@pulse/shared";
 import { timingSafeEqual } from "./auth.js";
+import { retentionSecondsFor } from "./routing.js";
 
 const INIT_SQL = `
 CREATE TABLE IF NOT EXISTS events (
@@ -26,6 +27,14 @@ CREATE TABLE IF NOT EXISTS event_payloads (
   payload   TEXT NOT NULL
 );
 `;
+
+/**
+ * DO storage key holding this inbox's name, the alarm's fallback when `ctx.id.name`
+ * is absent there (alarms armed before the platform carried names, and alarms re-armed
+ * from those). The name is captured from an enqueue, which always arrives through
+ * `idFromName(inbox)`.
+ */
+const INBOX_NAME_KEY = "inbox_name";
 
 // How often the retention pass runs (architecture.md §4.6).
 const RETENTION_INTERVAL_MS = 5 * 60 * 1000;
@@ -93,6 +102,7 @@ type Env = Record<string, unknown>;
 
 export class InboxDO extends DurableObject<Env> {
   private initialized = false;
+  private nameRecorded = false;
   private sql: SqlStorage;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -106,10 +116,20 @@ export class InboxDO extends DurableObject<Env> {
     this.initialized = true;
   }
 
+  private async recordName(): Promise<void> {
+    if (this.nameRecorded) return;
+    const name = this.ctx.id.name;
+    if (name !== undefined && (await this.ctx.storage.get<string>(INBOX_NAME_KEY)) !== name) {
+      await this.ctx.storage.put(INBOX_NAME_KEY, name);
+    }
+    this.nameRecorded = true;
+  }
+
   // --- enqueue ---
 
   async enqueue(event: Envelope, now?: number): Promise<EnqueueResult> {
     this.ensureSchema();
+    await this.recordName();
     const ts = now ?? Date.now();
     const id = generateId();
     const subjectJson = JSON.stringify(event.subject);
@@ -636,11 +656,40 @@ export class InboxDO extends DurableObject<Env> {
     });
   }
 
+  /**
+   * The alarm is an exception boundary (conventions.md §1.3). Cloudflare retries a
+   * throwing alarm at most six times, and only an enqueue arms a new one, so a failure
+   * that outlasts the retries — a broken `ROUTING_CONFIG`, say — would end retention
+   * and lease recovery for good on an inbox that receives nothing more. The failure is
+   * logged and the next pass scheduled instead, as Cloudflare recommends.
+   */
   override async alarm(): Promise<void> {
+    // try-ok: the alarm has no caller to propagate to (see above)
+    try {
+      await this.runRetentionPass();
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: "retention_failed",
+          do_id: this.ctx.id.toString(),
+          message: err instanceof Error ? err.message : String(err),
+        }),
+      );
+      await this.scheduleRetention();
+    }
+  }
+
+  private async runRetentionPass(): Promise<void> {
     this.ensureSchema();
     const now = Date.now();
     this.recoverExpiredLeases(now);
-    const cutoff = now - DEFAULTS.retention_seconds * 1000;
+    const name = this.ctx.id.name ?? (await this.ctx.storage.get<string>(INBOX_NAME_KEY));
+    const routing = this.env["ROUTING_CONFIG"];
+    const retentionSeconds = retentionSecondsFor(
+      typeof routing === "string" ? routing : undefined,
+      name,
+    );
+    const cutoff = now - retentionSeconds * 1000;
 
     // Delete payloads explicitly instead of relying on the FK ON DELETE CASCADE,
     // so the cleanup does not depend on the SQLite foreign_keys pragma state.
@@ -665,6 +714,8 @@ export class InboxDO extends DurableObject<Env> {
         JSON.stringify({
           event: "retention_cleanup",
           do_id: this.ctx.id.toString(),
+          inbox: name ?? null,
+          retention_seconds: retentionSeconds,
           deleted_count: deletedCount,
           cutoff_epoch: cutoff,
         }),
