@@ -34,6 +34,8 @@ Scope: the envelope / notification event zod schemas in `packages/shared`. Layer
   `?inbox=` parameter share one schema, so a name cannot be deployable but unreadable
   (`..`, `a/b`, `hello world`, a leading `-`, over 64 characters)
 - `retention_seconds` accepts an integer of at least 7200 and rejects 7199, a fraction and a string
+- An unknown key on an inbox is rejected (`{ inboxes: { a: { schedule: {} } } }`, a misspelled
+  `schedules`)
 - An inbox without `subscribe` parses, with `subscribe` read as `[]`, and matches no event
 - `inboxRetentionSeconds` returns the inbox's declared value, the default (86400) for an inbox
   without one, for an undeclared name, for an absent name and for an absent config

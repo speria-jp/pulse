@@ -36,6 +36,11 @@ describe("RoutingConfigSchema", () => {
     expect(result.success).toBe(true);
   });
 
+  it("rejects an unknown key on an inbox, such as a misspelled schedules", () => {
+    const result = RoutingConfigSchema.safeParse({ inboxes: { a: { schedule: {} } } });
+    expect(result.success).toBe(false);
+  });
+
   it("rejects an invalid event_types pattern (empty string)", () => {
     const result = RoutingConfigSchema.safeParse({
       inboxes: {

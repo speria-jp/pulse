@@ -43,7 +43,7 @@ export const INBOX_NAME_MAX_LENGTH = 64;
 
 export const InboxNameSchema = z.string().max(INBOX_NAME_MAX_LENGTH).regex(INBOX_NAME_PATTERN);
 
-export const InboxConfigSchema = z.object({
+export const InboxConfigSchema = z.strictObject({
   subscribe: z.array(SubscribeRuleSchema).default([]),
   retention_seconds: z.number().int().min(MIN_RETENTION_SECONDS).optional(),
   schedules: SchedulesSchema.optional(),

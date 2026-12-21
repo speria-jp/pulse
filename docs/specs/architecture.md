@@ -124,6 +124,9 @@ routing.
 - `retention_seconds` (integer, at least 7200, default 86400) sets the inbox's retention (§4.6)
 - `schedules` declares timers whose events go straight into the inbox, without passing through
   any subscribe rule (§3.2)
+- Unknown keys on an inbox are rejected rather than ignored: a misspelled `"schedule"` (singular)
+  would otherwise be dropped silently, so the schedules never fire and `pulse deploy` removes the
+  Cron Trigger
 - A subscribe rule may not name the source `schedule`: it is reserved for those events, which
   never pass through subscribe rules, so such a rule could never match (`events.md` §8)
 - When no configuration exists, the default is "the `default` inbox subscribes to all events
