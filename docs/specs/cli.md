@@ -45,7 +45,8 @@ delivered events.
   "routing": {                          // routing configuration (optional. architecture.md §3.1)
     "inboxes": {
       "default": { "subscribe": [{ "source": "github", "event_types": ["*"] }] },
-      "ci-watch": { "subscribe": [{ "source": "github", "event_types": ["push.*"] }], "retention_seconds": 259200 }
+      "ci-watch": { "subscribe": [{ "source": "github", "event_types": ["push.*"] }], "retention_seconds": 259200 },
+      "routine": { "schedules": { "weekly_report": { "cron": "0 0 * * 1", "timezone": "UTC" } } }
     }
   }
 }
@@ -58,6 +59,12 @@ delivered events.
 
 An inbox may omit `subscribe`; commands that rewrite the profile (`pulse inbox create` /
 `update` / `delete`) write it back as `"subscribe": []`, which means the same.
+
+Schedules (`architecture.md` §3.2) are declared here, on the inbox that receives them, and applied
+with `pulse deploy`. `cron` is evaluated in UTC and `timezone` must be `"UTC"`: the example fires
+on Monday at 00:00 UTC, which is 09:00 in Asia/Tokyo. A schedule's `data` travels in the same plain
+text binding as the rest of `routing` and is readable in the Cloudflare dashboard: never put a
+secret in it (`security.md` §2.1).
 
 `endpoint` must be an `https:` URL, or an `http:` URL whose host is loopback
 (`localhost`, `127.0.0.1`, `[::1]`). Every request to it carries the consumer credential or the
@@ -385,7 +392,7 @@ pulse inbox delete ci-watch
   accidental fan-out duplication). `create` on an existing name is an error (tells the user
   to use `update`)
 - `update` **replaces** the subscribe rules and keeps the inbox's other settings
-  (`retention_seconds`). An error on a nonexistent name (tells the user to use `create`)
+  (`retention_seconds`, `schedules`). An error on a nonexistent name (tells the user to use `create`)
 - Inbox settings other than subscribe rules are edited in the profile config directly and
   applied with `pulse deploy`
 - `delete` only removes the inbox from the routing; it does not delete events already stored

@@ -229,6 +229,38 @@ describe("pulse inbox create / update / delete", () => {
     });
   });
 
+  it("update keeps the inbox's schedules", async () => {
+    const schedules = {
+      weekly_report: {
+        cron: "0 0 * * 1",
+        timezone: "UTC",
+        data: { prompt: "Summarize last week's merged PRs" },
+      },
+    };
+    config = await makeConfigDir(
+      "pulse-inbox",
+      profileConfig(server.url, {
+        inboxes: {
+          "ci-watch": { subscribe: [{ source: "github", event_types: ["push.*"] }], schedules },
+        },
+      }),
+    );
+
+    const result = await runCli(
+      ["inbox", "update", "ci-watch", "--subscribe", "github:workflow_run.*", "--no-deploy"],
+      { env: manageEnv(server, config.configDir) },
+    );
+
+    expect(result.code).toBe(0);
+    const routing = (await readRouting(config.configDir)) as {
+      inboxes: Record<string, unknown>;
+    };
+    expect(routing.inboxes["ci-watch"]).toEqual({
+      subscribe: [{ source: "github", event_types: ["workflow_run.*"] }],
+      schedules,
+    });
+  });
+
   it("update errors for a missing name and suggests create", async () => {
     config = await makeConfigDir("pulse-inbox", profileConfig(server.url, EXISTING_ROUTING));
 

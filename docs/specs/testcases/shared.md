@@ -38,6 +38,35 @@ Scope: the envelope / notification event zod schemas in `packages/shared`. Layer
 - `inboxRetentionSeconds` returns the inbox's declared value, the default (86400) for an inbox
   without one, for an undeclared name, for an absent name and for an absent config
 
+## Schedules (architecture.md §3.2)
+
+- A routing configuration with `schedules` matching the spec example parses, keeping `data`
+- A schedule name of 1–64 characters from `[a-z0-9_]` is accepted; an uppercase letter, a hyphen,
+  a dot, the empty string and 65 characters are rejected
+- `cron` accepts five-field expressions and rejects six fields, four fields, `@daily`, an
+  out-of-range value, the empty string and a numeric-prefix step (`5/5`)
+- `cron` accepts the extensions of §3.2: `L`, `LW`, `15W`, `5#L`, `MON#1` with `?`, names, and
+  the `+` prefix
+- A `cron` that never fires (`0 9 31 2 *`, `0 9 30 2 *`, `0 9 31 4,6,9,11 *`, `0 9 31 2 +MON`) is
+  rejected with its own message; a rare but possible one (`0 9 29 2 *`, `0 9 31 2 MON`) is accepted
+- `timezone` accepts `"UTC"` and rejects anything else (`Asia/Tokyo`, `utc`, `Etc/UTC`, `+00:00`,
+  the empty string) with a message saying only `"UTC"` is supported for now
+- `cron` and `timezone` are required; an unknown key in a schedule is rejected
+- `data` accepts any JSON value; its `JSON.stringify` form may be exactly 4096 UTF-8 bytes and not
+  4097, counted in bytes rather than characters
+- 50 schedules across inboxes are accepted, more are rejected
+- A subscribe rule with `source: "schedule"` is rejected
+- `dueSchedules` returns, per schedule, the latest scheduled time in (now − 60 min, now], evaluated
+  in UTC: a time equal to `now` is included, one exactly 60 minutes earlier is not, a future one
+  is not, and only the latest of several is returned
+- `dueSchedules` returns one entry per due schedule across inboxes, none for an inbox without
+  schedules, and none without a config
+- `0 9 31 * *` does not fire in February
+- Evaluation does not depend on the process's local time zone: with the process in UTC,
+  Asia/Tokyo and America/New_York, `0 0 * * 1` is due at Monday 00:00 UTC and not 60 minutes later
+- `findSchedule` returns a declared schedule and `undefined` for an undeclared inbox or schedule,
+  an inherited key (`constructor`, `toString`) and an absent config
+
 ## LeasedEventSchema
 
 - A complete grant with a null payload round-trips unchanged

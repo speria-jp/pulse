@@ -206,6 +206,7 @@ The Cloudflare API is mocked (verifies that deploy is actually run).
   as an explicit rule in the config before adding the new one
 - `update` replaces the subscribe rules and runs deploy
 - `update` keeps the inbox's `retention_seconds`
+- `update` keeps the inbox's `schedules`
 - `update` with a nonexistent name exits with an error, telling the user to use create
 - `delete` removes the inbox from routing and runs deploy, telling the user that
   remaining events will be cleared by retention

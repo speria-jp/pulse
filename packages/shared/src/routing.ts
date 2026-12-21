@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DEFAULTS, MIN_RETENTION_SECONDS } from "./constants.js";
+import { countSchedules, MAX_SCHEDULES, SCHEDULE_SOURCE, SchedulesSchema } from "./schedule.js";
 
 /**
  * Routing (subscription) config schema (architecture.md §3.1).
@@ -16,7 +17,15 @@ const EVENT_TYPE_PATTERN = /^(\*|[a-z0-9_]+\.(\*|[a-z0-9_]+))$/;
 export const EventTypePatternSchema = z.string().regex(EVENT_TYPE_PATTERN);
 
 export const SubscribeRuleSchema = z.object({
-  source: z.string().min(1),
+  // Schedule events bypass subscribe rules (architecture.md §3.2), so a rule naming
+  // their source would silently match nothing.
+  source: z
+    .string()
+    .min(1)
+    .refine(
+      (source) => source !== SCHEDULE_SOURCE,
+      `source "${SCHEDULE_SOURCE}" is reserved: declare schedules under the inbox's "schedules"`,
+    ),
   event_types: z.array(EventTypePatternSchema).min(1),
 });
 
@@ -37,11 +46,17 @@ export const InboxNameSchema = z.string().max(INBOX_NAME_MAX_LENGTH).regex(INBOX
 export const InboxConfigSchema = z.object({
   subscribe: z.array(SubscribeRuleSchema).default([]),
   retention_seconds: z.number().int().min(MIN_RETENTION_SECONDS).optional(),
+  schedules: SchedulesSchema.optional(),
 });
 
-export const RoutingConfigSchema = z.object({
-  inboxes: z.record(InboxNameSchema, InboxConfigSchema),
-});
+export const RoutingConfigSchema = z
+  .object({
+    inboxes: z.record(InboxNameSchema, InboxConfigSchema),
+  })
+  .refine((config) => countSchedules(config) <= MAX_SCHEDULES, {
+    message: `at most ${MAX_SCHEDULES} schedules may be declared across all inboxes`,
+    path: ["inboxes"],
+  });
 
 export type InboxConfig = z.infer<typeof InboxConfigSchema>;
 

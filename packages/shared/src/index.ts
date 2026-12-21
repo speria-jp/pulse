@@ -20,6 +20,23 @@ export {
   selectInboxes,
   inboxRetentionSeconds,
 } from "./routing.js";
+export type { DueSchedule, Schedule } from "./schedule.js";
+export {
+  ScheduleSchema,
+  SchedulesSchema,
+  ScheduleNameSchema,
+  SCHEDULE_SOURCE,
+  SCHEDULE_TICK_CRON,
+  SCHEDULE_TIME_ZONE,
+  SCHEDULE_NAME_PATTERN,
+  SCHEDULE_DATA_MAX_BYTES,
+  SCHEDULE_LOOKBACK_SECONDS,
+  MAX_SCHEDULES,
+  countSchedules,
+  dueSchedules,
+  findSchedule,
+  toScheduleTimestamp,
+} from "./schedule.js";
 export type { EventStatus } from "./constants.js";
 export { DEFAULTS, MIN_RETENTION_SECONDS } from "./constants.js";
 export type {

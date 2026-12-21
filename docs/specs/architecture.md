@@ -101,7 +101,14 @@ routing.
 {
   "inboxes": {
     "default":  { "subscribe": [{ "source": "github", "event_types": ["pull_request.*", "issues.*"] }] },
-    "ci-watch": { "subscribe": [{ "source": "github", "event_types": ["push.*"] }], "retention_seconds": 259200 }
+    "ci-watch": { "subscribe": [{ "source": "github", "event_types": ["push.*"] }], "retention_seconds": 259200 },
+    "routine": {
+      "retention_seconds": 1209600,
+      "schedules": {
+        // cron is evaluated in UTC: 00:00 UTC on Monday is 09:00 in Asia/Tokyo
+        "weekly_report": { "cron": "0 0 * * 1", "timezone": "UTC", "data": { "prompt": "Summarize last week's merged PRs" } }
+      }
+    }
   }
 }
 ```
@@ -115,6 +122,10 @@ routing.
   prefix wildcard (`pull_request.*`), and match-all (`*`)
 - `subscribe` may be omitted and then means `[]` (the inbox receives no routed events)
 - `retention_seconds` (integer, at least 7200, default 86400) sets the inbox's retention (§4.6)
+- `schedules` declares timers whose events go straight into the inbox, without passing through
+  any subscribe rule (§3.2)
+- A subscribe rule may not name the source `schedule`: it is reserved for those events, which
+  never pass through subscribe rules, so such a rule could never match (`events.md` §8)
 - When no configuration exists, the default is "the `default` inbox subscribes to all events
   from all sources"
 - The deployed configuration is also the **registry of inbox names**: the consumer API rejects a
@@ -135,6 +146,83 @@ API is provided server-side (change frequency is low, so this follows the idempo
 "the profile is normative, deploy converges it"). The choice is deliberately the reversible
 one: a dynamic configuration API can be added later on top of a static binding, whereas
 retiring a dynamic API once instances depend on it is much harder.
+
+### 3.2 Schedules
+
+An inbox can also receive events the Worker generates on a timer. A schedule is declared on the
+inbox that receives it — "this inbox receives an event every Monday at 00:00 UTC" — and its events are
+enqueued into that inbox directly: they are not evaluated against any subscribe rule, and one
+schedule is never fanned out to several inboxes (declare it on each inbox that needs it). An inbox
+may have both subscribe rules and schedules; the rule that every consumer of an inbox must be
+interchangeable (§3) still applies, so mix them only when one consumer handles both.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `cron` | yes | A five-field cron expression: minute, hour, day of month, month, day of week. No seconds field, no nicknames (`@daily`). Extensions are listed below |
+| `timezone` | yes | Must be `"UTC"`, the only zone supported for now. `cron` is evaluated in it |
+| `data` | no | Any JSON value, delivered in the event payload (`events.md` §8) |
+
+- A schedule name matches `[a-z0-9_]{1,64}` and is unique within its inbox. It becomes the entity
+  half of the event type (`{name}.fired`)
+- Every `cron` is evaluated in UTC. Convert local times when writing one: Monday 09:00 in
+  Asia/Tokyo (UTC+9) is `0 0 * * 1`, and a time that falls on the previous UTC day moves the day of
+  week or day of month with it (Tuesday 08:00 in Asia/Tokyo is `0 23 * * 1`). A schedule in a zone
+  with daylight saving time keeps its UTC time, so its local time shifts by an hour twice a year
+- Schedules are UTC-only because time zone support would load time zone data into the Worker,
+  which costs about 7 ms of CPU on each cold isolate; the Workers Free plan allows 10 ms per
+  invocation, and the Worker parses the routing configuration, schedules included, on the first
+  request of every isolate. `timezone` is still required, and must say `"UTC"`, so that every
+  configuration states its zone: supporting more zones later only widens the accepted values, and
+  no existing configuration changes meaning
+- When both day of month and day of week are restricted, a day matching either one fires the
+  schedule, as in standard cron, unless day of week carries the `+` prefix (below)
+- Besides standard syntax (`*`, `,`, `-`, `/`, and names such as `JAN` and `MON`), `cron` accepts
+  these extensions: `?` as an alias of `*`; in day of month, `L` (the last day), `15W` (the
+  weekday nearest the 15th, within the month) and `LW` (the last weekday); in day of week, `5#2`
+  or `FRI#2` (the second Friday) and `5#L` (the last Friday); and a `+` prefix on day of week
+  (`0 12 1 * +MON`), which requires day of month and day of week to match together
+- A `cron` that can never fire, such as `0 9 31 2 *` (February 31), is rejected
+- `data` is at most 4096 bytes as UTF-8 JSON, and must not hold a secret (`security.md` §2.1)
+- A deployment declares at most 50 schedules across all inboxes, which bounds the Durable Object
+  calls one tick makes
+- Unknown keys in a schedule are rejected rather than ignored, so a misspelled `data` is an error
+  instead of a schedule that fires with `data: null`
+- The CLI validates schedules before deploying, and the Worker validates them again when it parses
+  the routing configuration. As with the rest of the configuration, a broken one fails loudly
+
+**Firing model.** The Worker carries a single Cron Trigger, `* * * * *`, and only while at least
+one schedule is declared (`pulse deploy` registers and removes it, `cli.md` §2.2). On every tick,
+with `now` the tick's scheduled time, the Worker evaluates every schedule and enqueues, for each,
+the **latest scheduled time in the lookback window (now − 60 minutes, now]**, if there is one.
+
+- The event's `source_event_id` is `{name}:{scheduled time}`, the time in ISO 8601 UTC at seconds
+  precision (`weekly_report:2026-12-21T00:00:00Z`). Every tick inside the window enqueues the same
+  scheduled time, and `UNIQUE(source, source_event_id)` (§4.3) keeps one copy: a repeated enqueue
+  is a repair, not a duplicate, the same structure as fan-out redelivery (§3.1)
+- No firing state is stored. A tick that is missed or fails is repaired by any later tick inside
+  the window
+- Only the latest scheduled time is enqueued, so one tick's work does not grow with a schedule's
+  frequency. The cost is that a schedule more frequent than hourly loses intermediate times when
+  ticks are missed; the intended use is daily, weekly and monthly work
+- Every due schedule is attempted. One that fails to enqueue is logged (`schedule_fire_failed`)
+  and does not hold back the others; the tick then reports failure, and the next tick retries
+- A routing configuration that does not parse fails the whole tick: it logs `schedule_tick_failed`
+  and enqueues nothing. The CLI validates before deploying, so this means a broken deployment, as
+  it does for ingress (§3.1); after a fixed deploy, the next tick inside the window enqueues what
+  the failed ticks missed
+- The retention minimum (7200 seconds, §4.6) is longer than the window, so an event's
+  deduplication row outlives every tick that could enqueue its scheduled time again. An acked
+  event stays as `completed` until retention removes it, so acking does not re-arm it
+
+Known behaviors, both consequences of the window, accepted rather than worked around:
+
+- A deploy that adds a schedule can fire it right away for a scheduled time up to 60 minutes in
+  the past (adding "every day at 09:00 UTC" at 09:30 UTC fires the 09:00 event at about 09:31)
+- Renaming a schedule within 60 minutes after it fired changes its deduplication key, so that
+  scheduled time can fire again under the new name
+
+A schedule can also be fired on demand through the admin API (`api.md` §4). That enqueues a
+separate event marked `trigger: "manual"` and does not affect the cron firings.
 
 ---
 
@@ -279,13 +367,22 @@ needs retention (the busy one) is exactly the inbox where it would never run.
 
 The minimum of 7200 seconds exists because retention also bounds deduplication: deleting an event
 deletes its `UNIQUE(source, source_event_id)` row, so a redelivery that arrives after the deletion
-is stored again. Two hours keeps that window well beyond any automatic redelivery.
+is stored again. Two hours keeps that window well beyond any automatic redelivery. It is also longer than the schedule lookback window (§3.2), which relies on the same rows.
 
 The retention pass reads the deployed routing configuration on every run, so a changed
 `retention_seconds` applies from the next pass after `pulse deploy`. An inbox that is no longer
 declared (after `pulse inbox delete`) keeps draining under the default. A pass that fails, for
 example on a malformed configuration, deletes nothing, is logged, and schedules the next pass, so
 retention resumes once the configuration is fixed even in an inbox that receives no more events.
+
+**Catching up on schedules.** A consumer that was offline finds every schedule firing from that
+period still in its inbox, within retention. Whether to process each one or only the latest is the
+consumer's decision, made from `subject.scheduled_at` (`events.md` §8); Pulse does not coalesce
+firings. To keep only recent firings, set the inbox's `retention_seconds` close to the schedule's
+interval — a weekly schedule in an inbox with `"retention_seconds": 604800`. Retention is per
+inbox, so schedules with different intervals belong in different inboxes. Retention counts from
+`received_at` and months differ in length, so two monthly firings can coexist for a few days: the
+consumer still checks `scheduled_at`.
 
 Default values (tuned operationally):
 
