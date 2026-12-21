@@ -76,7 +76,7 @@ describe("pulse run", () => {
     ["--timeout", "0"],
     ["--timeout", "1.5"],
     ["--timeout", "abc"],
-    ["--timeout", "300"],
+    ["--timeout", "3541"],
     ["--max"],
     ["--timeout"],
   ])("rejects %s %s locally", async (flag, ...values) => {
@@ -89,11 +89,12 @@ describe("pulse run", () => {
   });
   it("accepts the maximum count and timeout", async () => {
     server.setHandler(() => ({ body: [] }));
-    const result = await runCli(["run", "--max", "1000", "--timeout", "299", ...childCommand], {
+    const result = await runCli(["run", "--max", "1000", "--timeout", "3540", ...childCommand], {
       env: { PULSE_CONFIG_DIR: config.configDir, OUT_FILE: outFile },
     });
     expect(result.code).toBe(0);
     expect(server.requests).toHaveLength(1);
+    expect(JSON.parse(server.requests[0]!.body)).toEqual({ max: 1, lease_duration_seconds: 3600 });
   });
 
   it("claims an event, passes the envelope JSON to the child's stdin, and acks on exit 0", async () => {
@@ -169,15 +170,14 @@ describe("pulse run", () => {
     expect(retryRequest).toBeDefined();
   });
 
-  it("rejects with an error before running anything when timeout >= lease duration", async () => {
-    const result = await runCli(["run", "--timeout", "300", ...childCommand], {
+  it("rejects a timeout above 3540 before any request", async () => {
+    const result = await runCli(["run", "--timeout", "3541", ...childCommand], {
       env: { PULSE_CONFIG_DIR: config.configDir, OUT_FILE: outFile },
     });
-
-    expect(result.code).not.toBe(0);
-    expect(result.stderr).toContain("must be shorter than lease duration");
-    // No API call should have been made at all.
-    expect(server.requests.length).toBe(0);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("--timeout");
+    expect(result.stderr).toContain("3540");
+    expect(server.requests).toHaveLength(0);
   });
 
   it.each(["ack", "retry"])("claims sequentially after %s up to the limit", async (first) => {
@@ -200,7 +200,7 @@ describe("pulse run", () => {
       "/events/evt_2/ack",
     ]);
     for (const req of server.requests.filter((r) => r.path.endsWith("/claim-next")))
-      expect(JSON.parse(req.body)).toEqual({ max: 1 });
+      expect(JSON.parse(req.body)).toEqual({ max: 1, lease_duration_seconds: 120 });
     expect(server.requests[3]!.headers["x-lease-id"]).toBe("lease_2");
   });
   it("stops on the first empty claim before max", async () => {

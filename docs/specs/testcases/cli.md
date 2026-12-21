@@ -214,14 +214,14 @@ The Cloudflare API is mocked (verifies that deploy is actually run).
 ## pulse run
 
 - Missing, malformed or out-of-range max or timeout values exit 1 locally and identify the option
-- Max 1000 with timeout 299 is accepted on an empty queue
+- Max 1000 with timeout 3540 is accepted on an empty queue
 
 - Claims an event and passes the envelope JSON to the child process's stdin
 - Acks if the child process exits 0
 - Retries if the child process exits non-zero
 - Kills and retries if the child process times out
-- Rejects with an error before running if the command timeout is set to at least the
-  lease duration
+- A timeout above 3540 exits 1 before any request
+- Each claim-next body carries `lease_duration_seconds` equal to the timeout plus 60 (120 by default)
 - Claims one event at a time, waiting for each report, and stops after N children or the first empty response
 - HTTP errors, disconnects and invalid JSON on claim-next, ack or retry exit 1 without another request or child, including no retry after a failed ack
 - Diagnostics name the failed operation and report event ID without response bodies, payloads or credentials
