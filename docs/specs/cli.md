@@ -413,14 +413,28 @@ pulse run --max 10 -- orca review
 ```
 
 - `--max <n>` — process at most n events, then exit (1–1000, default 1)
-- `--timeout <seconds>` — per-event timeout for the child process (1–299, default 60)
+- `--timeout <seconds>` — per-event timeout for the child process (1–3540, default 60)
 
 Both options require positive decimal integers. Missing or invalid values exit 1 before any API request.
 
-1. Request one event with `claim-next` (`max: 1`). Stop successfully on an empty queue.
-   Reject malformed or multiple grants with exit 1 before spawning or reporting.
+Every claim-next requests a lease of `--timeout` + 60 seconds (`lease_duration_seconds`), so the
+lease outlasts the child by the time needed to stop it and send the report. The upper bound
+3540 is the API's lease cap (3600) minus that margin (`api.md` §3, claim-next). With the default
+timeout the lease is 120 seconds, shorter than the server default of 300, so a crashed runner's
+event is recovered sooner. A task that needs more than 3540 seconds is out of scope until lease
+renewal exists.
+
+The margin assumes the child exits promptly on SIGTERM. The timeout sends a single SIGTERM to the
+child process only: there is no escalation to SIGKILL, and processes the child spawned are not
+signalled. A child or grandchild that keeps running past the lease can see its event delivered
+again while it still runs, and the late report then fails with a lease conflict (exit 1).
+
+1. Request one event with `claim-next` (`max: 1`, `lease_duration_seconds`: `--timeout` + 60).
+   Stop successfully on an empty queue. Reject malformed or multiple grants with exit 1 before
+   spawning or reporting.
 2. Pass the documented leased event fields as JSON on stdin, preserving the opaque payload
-   and discarding unknown top-level fields. Leases are not extended during execution.
+   and discarding unknown top-level fields. Leases are not extended during execution; the lease
+   length is fixed at claim time as described above.
 3. Await child termination. Ack a normal zero exit. Retry on a nonzero exit, signal,
    spawn or stdin error, or timeout (even if the child handles SIGTERM and exits zero).
 4. Await the report before claiming again. Every child counts toward `--max`, including

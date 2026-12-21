@@ -4,7 +4,16 @@ import { ResultAsync } from "neverthrow";
 import type { ApiClient, ApiResponse } from "../api-client.js";
 import type { Config } from "../config.js";
 import { z } from "zod";
-import { DEFAULTS, MAX_BATCH, LeasedEventSchema } from "@pulse/shared";
+import { MAX_BATCH, MAX_LEASE_DURATION_SECONDS, LeasedEventSchema } from "@pulse/shared";
+
+/**
+ * Time between the child's timeout and the lease's expiry, for stopping the child
+ * and sending its report (cli.md §5). It assumes the child exits promptly on the
+ * timeout's SIGTERM, which is not escalated. The lease is requested per claim, so
+ * the runner never has to compare its clock with the server's `lease_expires_at`.
+ */
+const LEASE_MARGIN_SECONDS = 60;
+const MAX_TIMEOUT_SECONDS = MAX_LEASE_DURATION_SECONDS - LEASE_MARGIN_SECONDS;
 
 const checked = async (request: Promise<ApiResponse>, label: string): Promise<unknown> => {
   const result = await ResultAsync.fromPromise(request, () => "request failed");
@@ -51,21 +60,20 @@ export const runCommand = async (
     process.stderr.write(`error: --max must be a positive decimal integer up to ${MAX_BATCH}\n`);
     process.exit(1);
   }
-  const timeout = decimal
-    .pipe(z.number().lt(DEFAULTS.lease_duration_seconds))
-    .safeParse(values.timeout);
+  const timeout = decimal.pipe(z.number().max(MAX_TIMEOUT_SECONDS)).safeParse(values.timeout);
   if (!timeout.success) {
     process.stderr.write(
-      `error: --timeout must be a positive decimal integer and must be shorter than lease duration (${DEFAULTS.lease_duration_seconds}s)\n`,
+      `error: --timeout must be a positive decimal integer up to ${MAX_TIMEOUT_SECONDS}\n`,
     );
     process.exit(1);
   }
   const maxEvents = max.data;
   const timeoutSeconds = timeout.data;
+  const leaseSeconds = timeoutSeconds + LEASE_MARGIN_SECONDS;
 
   const grants = z.array(z.object(LeasedEventSchema.shape)).max(1);
   for (let i = 0; i < maxEvents; i++) {
-    const data = await checked(api.claimNext(1), "claim-next");
+    const data = await checked(api.claimNext(1, leaseSeconds), "claim-next");
     const parsed = grants.safeParse(data);
     if (!parsed.success) {
       process.stderr.write("error: invalid claim-next response\n");
