@@ -205,6 +205,8 @@ temp HOME / `PULSE_WRANGLER_BIN`).
   (only the selected inbox if routing is unset)
 - `list` includes each inbox's effective `retention_seconds` (the default when the inbox declares
   none)
+- `list` includes each inbox's schedule names in config order as `schedules`, an empty array for
+  an inbox without schedules and when routing is unset
 - `peek` does not change the event's state
 - The `--inbox <name>` global option selects the target inbox and passes it to the
   API as the `inbox` query parameter (shared by consumer commands such as listen / peek)

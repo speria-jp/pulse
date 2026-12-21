@@ -73,6 +73,8 @@ const inboxList = async (api: ApiClient, config: Config): Promise<void> => {
   for (const name of names) {
     const { counts, total } = await countsFor(api, name);
     const subscribe = config.routing?.inboxes[name]?.subscribe;
+    // Names only: `pulse schedule list` shows the times (cli.md §4.4)
+    const schedules = Object.keys(config.routing?.inboxes[name]?.schedules ?? {});
     process.stdout.write(
       JSON.stringify({
         inbox: name,
@@ -80,6 +82,7 @@ const inboxList = async (api: ApiClient, config: Config): Promise<void> => {
         total,
         ...(subscribe !== undefined ? { subscribe } : {}),
         retention_seconds: inboxRetentionSeconds(config.routing, name),
+        schedules,
       }) + "\n",
     );
   }

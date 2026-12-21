@@ -51,6 +51,7 @@ describe("pulse inbox", () => {
       completed: 0,
     });
     expect(parsed.total).toBe(4);
+    expect(parsed.schedules).toEqual([]);
   });
 
   it("peek does not mutate state (only issues GET requests)", async () => {
@@ -129,5 +130,38 @@ describe("pulse inbox", () => {
       .map((l) => JSON.parse(l) as Record<string, unknown>);
     expect(lines.find((l) => l["inbox"] === "long")!["retention_seconds"]).toBe(259200);
     expect(lines.find((l) => l["inbox"] === "plain")!["retention_seconds"]).toBe(86400);
+  });
+
+  it("list shows each inbox's schedule names", async () => {
+    await config.cleanup();
+    config = await makeConfigDir("test", {
+      ...consumerConfig(server.url),
+      routing: {
+        inboxes: {
+          routine: {
+            schedules: {
+              weekly_report: { cron: "0 0 * * 1", timezone: "UTC" },
+              month_end: { cron: "0 9 L * *", timezone: "UTC" },
+            },
+          },
+          plain: { subscribe: [] },
+        },
+      },
+    });
+
+    const result = await runCli(["inbox", "list"], {
+      env: { PULSE_CONFIG_DIR: config.configDir },
+    });
+
+    expect(result.code).toBe(0);
+    const lines = result.stdout
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.find((l) => l["inbox"] === "routine")!["schedules"]).toEqual([
+      "weekly_report",
+      "month_end",
+    ]);
+    expect(lines.find((l) => l["inbox"] === "plain")!["schedules"]).toEqual([]);
   });
 });

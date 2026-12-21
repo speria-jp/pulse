@@ -384,9 +384,10 @@ pulse inbox peek --max 10
 ```
 
 - `list`: for **every inbox** declared in the routing configuration, shows the subscribe
-  rules, the effective `retention_seconds` and counts (pending / leased / dead letter) as one
-  line of JSONL per inbox. If routing is not configured, shows only the selected inbox (default
-  `default`).
+  rules, the effective `retention_seconds`, the names of its schedules (`schedules`, an empty
+  array when it has none; `pulse schedule list` shows their times, §4.4) and counts (pending /
+  leased / dead letter) as one line of JSONL per inbox. If routing is not configured, shows only
+  the selected inbox (default `default`).
 - `peek`: looks at events without leasing them.
 
 ### 4.2 Management (create / update / delete)
