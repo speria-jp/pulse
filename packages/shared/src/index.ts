@@ -60,6 +60,7 @@ export type {
   PeekRequest,
   AdminSessionRequest,
   GithubOwnerType,
+  ScheduleTriggerResponse,
 } from "./api.js";
 export {
   ApiErrorResponseSchema,
@@ -72,6 +73,7 @@ export {
   GithubAccountSchema,
   GithubOwnerSchema,
   GithubOwnerTypeSchema,
+  ScheduleTriggerResponseSchema,
   GITHUB_OWNER_PATTERN,
   MAX_BATCH,
   MAX_LEASE_DURATION_SECONDS,

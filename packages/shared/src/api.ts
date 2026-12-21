@@ -131,3 +131,16 @@ export const AdminSessionRequestSchema = z
   .strict();
 
 export type AdminSessionRequest = z.infer<typeof AdminSessionRequestSchema>;
+
+// --- admin API: manual schedule trigger (api.md §4) ---
+
+export const ScheduleTriggerResponseSchema = z
+  .object({
+    inbox: z.string(),
+    schedule: z.string(),
+    event_id: z.string().min(1),
+    scheduled_at: z.iso.datetime(),
+  })
+  .strict();
+
+export type ScheduleTriggerResponse = z.infer<typeof ScheduleTriggerResponseSchema>;

@@ -78,6 +78,17 @@ Setup is CLI-driven (`pulse setup`); see [cli.md](cli.md) for the CLI-side tests
   the real source returning 503)
 - A secret longer than 4096 characters returns 400 rather than failing inside the encoder
 
+## POST /admin/inboxes/:inbox/schedules/:name/trigger
+
+- For a declared schedule, enqueues a `schedule` event with `trigger: "manual"`, `scheduled_at` at
+  the request time (seconds precision) and `source_event_id` `{name}:manual:{uuid}`, and returns 201
+  `{ inbox, schedule, event_id, scheduled_at }` naming the stored event
+- Every call stores a new event
+- An undeclared inbox, an undeclared schedule, an inbox without schedules, and an inherited key
+  (`constructor`, `toString`) return 404 without touching a Durable Object
+- Without a deployed routing config, returns 404
+- Without the admin token, returns 401
+
 ## GET /connect/github (Manifest flow entry page)
 
 - Opening with a valid session returns the manifest flow entry page
