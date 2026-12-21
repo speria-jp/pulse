@@ -188,7 +188,8 @@ Execution steps (inspects the state and runs only what's needed):
    manually configured source), and `--force-new-encryption-key` covers a deliberate reset
 2. Deploy the prebuilt Worker bundle bundled with the CLI via the Cloudflare API. Secrets
    are included in the version upload as `secret_text` bindings; the routing configuration
-   and a `DEPLOY_ID` unique to this deploy are included as plain text bindings
+   and a `DEPLOY_ID` unique to this deploy are included as plain text bindings. Then
+   converge the Worker's Cron Triggers as `pulse deploy` does (§2.2)
 3. Write config.json (0600). On the first setup, also set `current`
 4. Confirm **propagation of the new version** by waiting until `GET /admin/status` returns
    the `DEPLOY_ID` just injected (a mere liveness check would pass even while the old
@@ -220,8 +221,18 @@ pulse deploy
    tell the user to run `pulse setup` and exit with an error)
 2. Deploy the bundled build with the same secret bindings, the latest routing configuration,
    and a new `DEPLOY_ID`
-3. Wait until `GET /admin/status` returns this deploy's `DEPLOY_ID` to confirm propagation,
+3. Converge the Worker's Cron Triggers (below)
+4. Wait until `GET /admin/status` returns this deploy's `DEPLOY_ID` to confirm propagation,
    then exit
+
+**Cron Trigger.** While any inbox declares a schedule, the Worker carries exactly one Cron
+Trigger, `* * * * *`; otherwise it carries none (`architecture.md` §3.2). Cron Triggers are not
+part of the script upload, so deploy sets them through Cloudflare's Cron Triggers API after the
+upload succeeds. It reads the current set first and writes only when it differs. The write
+replaces the Worker's whole set, so a Cron Trigger added to this Worker by hand is removed. A newly
+registered trigger may take up to 15 minutes to start firing, and deploy says so; it also says when
+it removes the trigger. A failure here exits non-zero with Cloudflare's error message; the code is
+already deployed, and re-running the deploy converges. The trigger counts against the Cloudflare account's Cron Trigger limit.
 
 ### 2.3 pulse connect (connecting to a source)
 

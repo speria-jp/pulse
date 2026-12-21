@@ -34,11 +34,32 @@ afterAll(async () => {
   await rm(bundleDir, { recursive: true, force: true });
 });
 
-/** Mock handler for the Cloudflare API (under /cf) and the worker's /admin/status */
-const cloudflareHandler = (): MockHandler => {
+const SCRIPT_PATH = /^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+$/;
+const SCHEDULES_PATH = /^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+\/schedules$/;
+const CRON_API_ERROR = { code: 10000, message: "Authentication error (test)" };
+
+/**
+ * Mock handler for the Cloudflare API (under /cf) and the worker's /admin/status.
+ * The Worker's Cron Triggers start as `crons` and are replaced by each PUT, as the
+ * real endpoint does; `failSchedules` makes that one method of the schedules
+ * endpoint answer 500 with CRON_API_ERROR.
+ */
+const cloudflareHandler = (
+  options: { crons?: string[]; failSchedules?: "GET" | "PUT" } = {},
+): MockHandler => {
   let deployId: string | null = null;
+  let crons = options.crons ?? [];
   return (req) => {
-    if (req.method === "PUT" && /^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+$/.test(req.path)) {
+    if (SCHEDULES_PATH.test(req.path)) {
+      if (req.method === options.failSchedules) {
+        return { status: 500, body: { success: false, errors: [CRON_API_ERROR] } };
+      }
+      if (req.method === "PUT") {
+        crons = (JSON.parse(req.body) as { cron: string }[]).map((s) => s.cron);
+      }
+      return { body: { success: true, result: { schedules: crons.map((cron) => ({ cron })) } } };
+    }
+    if (req.method === "PUT" && SCRIPT_PATH.test(req.path)) {
       deployId = req.body.match(/"name":"DEPLOY_ID","text":"([^"]+)"/)?.[1] ?? deployId;
       return { body: { success: true, result: {} } };
     }
@@ -59,7 +80,18 @@ const cloudflareHandler = (): MockHandler => {
 };
 
 const scriptUploads = (server: MockServer): MockRequest[] =>
-  server.requests.filter((r) => r.method === "PUT" && r.path.includes("/workers/scripts/"));
+  server.requests.filter((r) => r.method === "PUT" && SCRIPT_PATH.test(r.path));
+
+const scheduleWrites = (server: MockServer): unknown[] =>
+  server.requests
+    .filter((r) => r.method === "PUT" && SCHEDULES_PATH.test(r.path))
+    .map((r) => JSON.parse(r.body) as unknown);
+
+const SCHEDULED_ROUTING = {
+  inboxes: {
+    routine: { schedules: { weekly_report: { cron: "0 0 * * 1", timezone: "UTC" } } },
+  },
+};
 
 const deployIdOf = (u: MockRequest): string | undefined =>
   u.body.match(/"name":"DEPLOY_ID","text":"([^"]+)"/)?.[1];
@@ -78,6 +110,11 @@ const deployedProfileConfig = (endpoint: string): Record<string, unknown> => ({
   cloudflare_account_id: ACCOUNT_ID,
   cloudflare_auth: "env",
   ...savedSecrets,
+});
+
+const withRouting = (endpoint: string, routing?: object): Record<string, unknown> => ({
+  ...deployedProfileConfig(endpoint),
+  ...(routing !== undefined ? { routing } : {}),
 });
 
 const deployEnv = (server: MockServer, configDir: string): Record<string, string> => ({
@@ -219,5 +256,94 @@ describe("pulse deploy", () => {
     // The admin token is never put in the URL
     expect(statusChecks[0]!.url.search).toBe("");
     expect(result.stderr).toContain("OK");
+  });
+
+  describe("Cron Trigger", () => {
+    it("registers the single trigger when a schedule is declared, and notes the delay", async () => {
+      config = await makeConfigDir("pulse-deployed", withRouting(server.url, SCHEDULED_ROUTING));
+
+      const result = await runCli(["deploy"], { env: deployEnv(server, config.configDir) });
+
+      expect(result.code).toBe(0);
+      expect(scheduleWrites(server)).toEqual([[{ cron: "* * * * *" }]]);
+      expect(result.stderr).toContain("up to 15 minutes");
+      // Cron Triggers are written only after the script upload succeeded
+      const order = server.requests.map((r) =>
+        SCRIPT_PATH.test(r.path) ? "script" : SCHEDULES_PATH.test(r.path) ? r.method : null,
+      );
+      expect(order.filter((o) => o !== null)).toEqual(["script", "GET", "PUT"]);
+    });
+
+    it("leaves an already registered trigger alone and does not repeat the note", async () => {
+      await server.close();
+      server = await startMockServer(cloudflareHandler({ crons: ["* * * * *"] }));
+      config = await makeConfigDir("pulse-deployed", withRouting(server.url, SCHEDULED_ROUTING));
+
+      const result = await runCli(["deploy"], { env: deployEnv(server, config.configDir) });
+
+      expect(result.code).toBe(0);
+      expect(scheduleWrites(server)).toEqual([]);
+      expect(result.stderr).not.toContain("15 minutes");
+    });
+
+    it("removes the trigger when no schedule is declared", async () => {
+      await server.close();
+      server = await startMockServer(cloudflareHandler({ crons: ["* * * * *"] }));
+      config = await makeConfigDir("pulse-deployed", withRouting(server.url));
+
+      const result = await runCli(["deploy"], { env: deployEnv(server, config.configDir) });
+
+      expect(result.code).toBe(0);
+      expect(scheduleWrites(server)).toEqual([[]]);
+      expect(result.stderr).toContain("Removed the Cron Trigger");
+    });
+
+    it("writes nothing when there is no schedule and no trigger", async () => {
+      config = await makeConfigDir("pulse-deployed", withRouting(server.url));
+
+      const result = await runCli(["deploy"], { env: deployEnv(server, config.configDir) });
+
+      expect(result.code).toBe(0);
+      expect(scheduleWrites(server)).toEqual([]);
+    });
+
+    it.each([
+      ["reading", "GET" as const, "failed to read", []],
+      ["updating", "PUT" as const, "failed to update", [[{ cron: "* * * * *" }]]],
+    ])(
+      "exits non-zero after the upload when %s the Cron Triggers fails, with Cloudflare's error",
+      async (_label, failSchedules, message, attemptedWrites) => {
+        await server.close();
+        server = await startMockServer(cloudflareHandler({ failSchedules }));
+        config = await makeConfigDir("pulse-deployed", withRouting(server.url, SCHEDULED_ROUTING));
+
+        const result = await runCli(["deploy"], { env: deployEnv(server, config.configDir) });
+
+        expect(result.code).not.toBe(0);
+        expect(scriptUploads(server)).toHaveLength(1);
+        expect(scheduleWrites(server)).toEqual(attemptedWrites);
+        expect(result.stderr).toContain(message);
+        expect(result.stderr).toContain(CRON_API_ERROR.message);
+        expect(result.stderr).toContain("re-run the deploy");
+      },
+    );
+
+    it.each([
+      ["an invalid cron", { cron: "0 9 * *", timezone: "UTC" }],
+      ["a timezone other than UTC", { cron: "0 0 * * 1", timezone: "Asia/Tokyo" }],
+    ])("exits with an error before deploying for %s", async (_label, schedule) => {
+      config = await makeConfigDir(
+        "pulse-deployed",
+        withRouting(server.url, {
+          inboxes: { routine: { schedules: { weekly_report: schedule } } },
+        }),
+      );
+
+      const result = await runCli(["deploy"], { env: deployEnv(server, config.configDir) });
+
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain("Invalid config file format");
+      expect(server.requests).toHaveLength(0);
+    });
   });
 });

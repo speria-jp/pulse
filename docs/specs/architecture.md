@@ -520,6 +520,9 @@ Cloudflare button) is not supported.
 - The routing configuration (§3.1) is also read from the profile config and injected into
   the same version upload as a plain text binding (it is not a secret). Configuration changes
   take effect via `pulse deploy`.
+- When any schedule is declared (§3.2), the CLI registers the Worker's single `* * * * *` Cron
+  Trigger after the upload, and removes it when none remain. A from-source deployment manages its
+  own triggers.
 - The Worker is fail-closed: if a required secret is not configured, it rejects all
   requests (a safeguard against missing secrets when deploying from source yourself).
 
