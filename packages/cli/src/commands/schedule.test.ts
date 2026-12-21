@@ -1,5 +1,5 @@
 /**
- * Testcases: docs/specs/testcases/cli.md §pulse schedule list
+ * Testcases: docs/specs/testcases/cli.md §pulse schedule list, §pulse schedule trigger
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -8,6 +8,7 @@ import {
   makeEmptyConfigDir,
   runCli,
   startMockServer,
+  type MockResponse,
   type MockServer,
   type TestConfigDir,
 } from "../test/helpers.js";
@@ -200,6 +201,7 @@ describe("pulse schedule help", () => {
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain("Usage: pulse schedule");
       expect(result.stderr).toMatch(/^ {2}list {4}/m);
+      expect(result.stderr).toMatch(/^ {2}trigger <inbox> <name> {2}/m);
       expect(result.stderr).toContain("local profile config");
       expect(result.stderr).toContain("Cloudflare dashboard");
       expect(result.stderr).toContain("never put a secret in it");
@@ -220,5 +222,120 @@ describe("pulse schedule help", () => {
     const result = await help(["--help"]);
 
     expect(result.stderr).toMatch(/^ {2}schedule {4}/m);
+  });
+});
+
+const ADMIN_TOKEN = "test-admin-token";
+const TRIGGER_PATH = "/admin/inboxes/routine/schedules/weekly_report/trigger";
+const TRIGGERED = {
+  inbox: "routine",
+  schedule: "weekly_report",
+  event_id: "evt_manual_1",
+  scheduled_at: "2026-12-22T03:04:05Z",
+};
+
+describe("pulse schedule trigger", () => {
+  let server: MockServer;
+  let config: TestConfigDir;
+  let respond: () => MockResponse;
+
+  beforeEach(async () => {
+    respond = () => ({ status: 201, body: TRIGGERED });
+    server = await startMockServer(() => respond());
+    config = await makeConfigDir("test", {
+      ...consumerConfig(server.url),
+      admin_token: ADMIN_TOKEN,
+      routing: ROUTING,
+    });
+  });
+
+  afterEach(async () => {
+    await server.close();
+    await config.cleanup();
+  });
+
+  const trigger = (args: string[]) =>
+    runCli(["schedule", "trigger", ...args], { env: { PULSE_CONFIG_DIR: config.configDir } });
+
+  it("fires the schedule through the admin API and prints the response", async () => {
+    const result = await trigger(["routine", "weekly_report"]);
+
+    expect(result.code).toBe(0);
+    expect(parseLines(result.stdout)).toEqual([TRIGGERED]);
+    expect(server.requests).toHaveLength(1);
+    const [req] = server.requests;
+    expect(req!.method).toBe("POST");
+    expect(req!.path).toBe(TRIGGER_PATH);
+    expect(req!.headers.authorization).toBe(`Bearer ${ADMIN_TOKEN}`);
+    expect(req!.url.search).toBe("");
+  });
+
+  it.each([
+    ["a JSON 404", { code: "not_found", message: "unknown inbox or schedule" }],
+    ["a plain-text 404 from a Worker that predates the endpoint", "404 Not Found"],
+  ])("on %s, says the deployed config lacks it and suggests pulse deploy", async (_l, body) => {
+    respond = () => ({ status: 404, body });
+
+    const result = await trigger(["routine", "weekly_report"]);
+
+    expect(result.code).not.toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("deployed routing config does not declare");
+    expect(result.stderr).toContain("run `pulse deploy`");
+  });
+
+  it("on a 404 for a schedule the local config lacks too, says so", async () => {
+    respond = () => ({ status: 404, body: { code: "not_found", message: "unknown" } });
+
+    const result = await trigger(["routine", "missing"]);
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("deployed routing config does not declare");
+    expect(result.stderr).toContain("not declared in the local profile config either");
+    expect(result.stderr).not.toContain("run `pulse deploy`");
+  });
+
+  it("exits non-zero with the status on a 401", async () => {
+    respond = () => ({ status: 401, body: { code: "unauthorized", message: "invalid token" } });
+
+    const result = await trigger(["routine", "weekly_report"]);
+
+    expect(result.code).not.toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("401");
+  });
+
+  it("exits non-zero on a success response of the wrong shape", async () => {
+    respond = () => ({ status: 201, body: { ok: true } });
+
+    const result = await trigger(["routine", "weekly_report"]);
+
+    expect(result.code).not.toBe(0);
+    expect(result.stdout).toBe("");
+  });
+
+  it.each([
+    ["no arguments", []],
+    ["only an inbox", ["routine"]],
+    ["an extra argument", ["routine", "weekly_report", "extra"]],
+    ["an invalid inbox name", ["bad/inbox", "weekly_report"]],
+    ["an invalid schedule name", ["routine", "Weekly-Report"]],
+    ["an unknown option", ["routine", "weekly_report", "--force"]],
+  ])("exits non-zero before any request on %s", async (_label, args) => {
+    const result = await trigger(args);
+
+    expect(result.code).not.toBe(0);
+    expect(server.requests).toHaveLength(0);
+  });
+
+  it("exits non-zero pointing to pulse setup when the profile has no admin_token", async () => {
+    await config.cleanup();
+    config = await makeConfigDir("test", { ...consumerConfig(server.url), routing: ROUTING });
+
+    const result = await trigger(["routine", "weekly_report"]);
+
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("pulse setup");
+    expect(server.requests).toHaveLength(0);
   });
 });

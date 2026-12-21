@@ -27,7 +27,7 @@ Commands:
   retry       Report a retryable failure
   event show  Show event details
   inbox       Show inbox info
-  schedule    List the schedules in the profile config
+  schedule    List schedules, or fire one now
   run         lease → run command → ack/retry
   next        Wait for and fetch one event
 

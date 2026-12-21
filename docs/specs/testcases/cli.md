@@ -256,6 +256,25 @@ The Cloudflare API is mocked (verifies that deploy is actually run).
 - `pulse schedule` with no subcommand, or an unknown one, prints the usage and exits non-zero
 - `pulse --help` lists the `schedule` command
 
+## pulse schedule trigger
+
+The Worker (`/admin/*`) is mocked.
+
+- Sends `POST /admin/inboxes/{inbox}/schedules/{name}/trigger` with
+  `Authorization: Bearer <admin_token>` and no token in the URL, and writes the 201 response as
+  one line of JSON to stdout
+- A 404 exits non-zero saying the deployed config does not declare the schedule; when the local
+  profile config declares it, the message says to run `pulse deploy`, and otherwise it says the
+  local config does not declare it either. A plain-text 404 (a Worker that predates the
+  endpoint) is handled the same way
+- A 401 exits non-zero with the status
+- A success response that does not match the API's shape exits non-zero and writes nothing to
+  stdout
+- A missing or extra argument, an invalid inbox name, an invalid schedule name and an unknown
+  option each exit non-zero before any request
+- A profile without `admin_token` exits non-zero pointing to `pulse setup`, without a request
+- The usage lists `trigger <inbox> <name>`
+
 ## pulse run
 
 - Missing, malformed or out-of-range max or timeout values exit 1 locally and identify the option

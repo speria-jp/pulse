@@ -439,6 +439,7 @@ with `pulse deploy`; no command edits them.
 
 ```console
 pulse schedule list
+pulse schedule trigger routine weekly_report
 ```
 
 The global `--inbox` option (§4.3) does not apply to `pulse schedule`.
@@ -476,6 +477,28 @@ per schedule, inboxes and schedules in config order:
 - `PULSE_SCHEDULE_NOW` replaces the current time, for the test suite. It must be an ISO 8601 time
   with `Z` or an explicit offset (`2026-12-21T00:00:00Z`); any other value is an error, including
   one without an offset, which would otherwise be read in the local zone and move with `TZ`
+
+#### pulse schedule trigger
+
+Fires a schedule now, so a consumer can be tested without waiting for the next scheduled time. It
+calls `POST /admin/inboxes/{inbox}/schedules/{name}/trigger` (`api.md` §4) with
+`Authorization: Bearer <admin_token>`, so it fires what the **deployed** configuration declares,
+unlike `list`. The event is marked `trigger: "manual"` and does not affect the cron firings
+(`architecture.md` §3.2).
+
+- Both arguments are required and are checked before any request: the inbox name against the
+  routing configuration's inbox name rule, the schedule name against `[a-z0-9_]{1,64}`. A missing,
+  extra or malformed argument, or an unknown option, exits 1
+- A profile without `admin_token` exits 1 and tells the user to run `pulse setup`
+- On success, writes the response (`inbox`, `schedule`, `event_id`, `scheduled_at`; `api.md` §4)
+  as one line of JSON to stdout. The event can be inspected with
+  `pulse event show <event_id> --inbox <inbox>`
+- 404 means the deployed configuration does not declare that schedule on that inbox. It exits 1
+  saying so; when the local profile config does declare it, the message tells the user to run
+  `pulse deploy`, and otherwise that the local config does not declare it either. A Worker
+  deployed before this endpoint existed also answers 404, and `pulse deploy` fixes that too
+- Any other failure (401, 5xx, a response that does not match the API's shape) exits 1 with the
+  status
 
 ---
 

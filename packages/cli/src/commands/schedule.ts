@@ -1,19 +1,31 @@
 /**
- * pulse schedule — the schedules declared in the profile config. See docs/specs/cli.md §4.4.
+ * pulse schedule — the schedules declared in the profile config (list) and firing one
+ * now (trigger). See docs/specs/cli.md §4.4.
  *
  * Schedules are edited in config.json and applied with `pulse deploy`
- * (architecture.md §3.2); `list` reads the local profile config, not the deployment.
+ * (architecture.md §3.2). `list` reads the local profile config; `trigger` goes
+ * through the admin API, so it fires what is deployed.
  */
 import { parseArgs } from "node:util";
-import { nextScheduledTimes, toScheduleTimestamp } from "@pulse/shared";
+import {
+  findSchedule,
+  InboxNameSchema,
+  nextScheduledTimes,
+  ScheduleNameSchema,
+  ScheduleTriggerResponseSchema,
+  toScheduleTimestamp,
+} from "@pulse/shared";
 import { z } from "zod";
 import { loadConfig, resolveProfile } from "../config.js";
 
 const SCHEDULE_USAGE = `Usage: pulse schedule <subcommand>
 
 Subcommands:
-  list    List the schedules in the local profile config (not the deployed one),
-          each with its next 3 times in UTC and in this machine's time zone
+  list                    List the schedules in the local profile config (not the
+                          deployed one), each with its next 3 times in UTC and in
+                          this machine's time zone
+  trigger <inbox> <name>  Fire a schedule of the deployed config now, as a manual
+                          event (uses the profile's admin token)
 
 Schedules are declared under routing.inboxes.<inbox>.schedules in the profile
 config and applied with \`pulse deploy\`. cron is evaluated in UTC.
@@ -38,6 +50,8 @@ export const scheduleCommand = async (args: string[]): Promise<void> => {
   switch (subcommand) {
     case "list":
       return scheduleList(rest);
+    case "trigger":
+      return scheduleTrigger(rest);
     default:
       process.stderr.write(SCHEDULE_USAGE);
       process.exit(1);
@@ -124,4 +138,72 @@ const scheduleList = async (args: string[]): Promise<void> => {
       }) + "\n",
     );
   }
+};
+
+const scheduleTrigger = async (args: string[]): Promise<void> => {
+  const { positionals } = parseArgs({ args, options: {}, allowPositionals: true, strict: true });
+  const [inbox, name] = positionals;
+  if (inbox === undefined || name === undefined || positionals.length > 2) {
+    process.stderr.write(
+      "error: an inbox and a schedule name are required\n" +
+        "  e.g. pulse schedule trigger routine weekly_report\n",
+    );
+    process.exit(1);
+  }
+  if (!InboxNameSchema.safeParse(inbox).success) {
+    process.stderr.write(`error: invalid inbox name: ${inbox}\n`);
+    process.exit(1);
+  }
+  if (!ScheduleNameSchema.safeParse(name).success) {
+    process.stderr.write(
+      `error: invalid schedule name: ${name}\n` +
+        "  A schedule name is 1-64 characters of lowercase letters, digits and _.\n",
+    );
+    process.exit(1);
+  }
+
+  const profileName = await resolveProfile();
+  const config = await loadConfig(profileName);
+  if (!config.admin_token) {
+    throw new Error(
+      "This profile has no saved admin token.\n" +
+        `Run \`pulse setup --name ${config.worker_name}\` first.`,
+    );
+  }
+
+  // The admin token goes in the header only, never the URL (security.md §5)
+  const endpoint = config.endpoint.replace(/\/$/, "");
+  const res = await fetch(
+    `${endpoint}/admin/inboxes/${encodeURIComponent(inbox)}/schedules/${encodeURIComponent(name)}/trigger`,
+    { method: "POST", headers: { Authorization: `Bearer ${config.admin_token}` } },
+  );
+
+  // 404 is the one failure a user acts on: the schedule is not deployed (cli.md §4.4).
+  // A Worker that predates the endpoint answers 404 too, and deploying fixes both.
+  if (res.status === 404) {
+    const declaredLocally = findSchedule(config.routing, inbox, name) !== undefined;
+    process.stderr.write(
+      `error: the deployed routing config does not declare schedule '${name}' on inbox '${inbox}'.\n` +
+        (declaredLocally
+          ? "  It is declared in the local profile config: run `pulse deploy` to apply it.\n"
+          : "  It is not declared in the local profile config either (see `pulse schedule list`).\n"),
+    );
+    process.exit(1);
+  }
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    throw new Error(`Failed to trigger the schedule (${res.status}): ${detail}`);
+  }
+
+  const parsed = ScheduleTriggerResponseSchema.safeParse(await res.json().catch(() => null));
+  if (!parsed.success) {
+    throw new Error(
+      `Unexpected response from the Worker (${res.status}). ` +
+        "Update the Worker with `pulse deploy`.",
+    );
+  }
+  process.stdout.write(JSON.stringify(parsed.data) + "\n");
+  process.stderr.write(
+    `Enqueued a manual firing of '${name}' in inbox '${inbox}' (${parsed.data.event_id})\n`,
+  );
 };
