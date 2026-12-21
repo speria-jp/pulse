@@ -29,6 +29,9 @@ The Cloudflare API and GitHub are mocked.
   config file in a half-written state
 - When the profile declares a schedule, registers the Cron Trigger after the deploy, as
   `pulse deploy` does
+- When reading or updating the Cron Triggers fails, exits non-zero with Cloudflare's error message
+  and a note that re-running the deploy converges, and the profile is already saved with the
+  secrets that were deployed (the sync runs after config.json is written)
 
 ### encryption key safety (`security.md` §6.1)
 

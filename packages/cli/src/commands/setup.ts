@@ -25,7 +25,6 @@ import {
   deployWorker,
   syncCronTrigger,
   cronTriggerNote,
-  type CronTriggerSync,
   generateDeployId,
   waitForDeployPropagation,
   fetchGithubStatus,
@@ -284,7 +283,6 @@ export const setupCommand = async (args: string[]): Promise<void> => {
   const deploySpinner = spinner();
   deploySpinner.start("Deploying Worker");
   let endpoint: string;
-  let cronTrigger: CronTriggerSync;
   try {
     endpoint = await deployWorker(
       { accountId: auth.accountId, apiToken: auth.apiToken, workerName },
@@ -297,17 +295,11 @@ export const setupCommand = async (args: string[]): Promise<void> => {
       deployId,
       existing?.routing,
     );
-    cronTrigger = await syncCronTrigger(
-      { accountId: auth.accountId, apiToken: auth.apiToken, workerName },
-      existing?.routing,
-    );
   } catch (err) {
     deploySpinner.error("Deploy failed");
     throw err;
   }
   deploySpinner.stop(`Deploy complete: ${endpoint}`);
-  const cronNote = cronTriggerNote(cronTrigger);
-  if (cronNote !== null) log.info(cronNote);
 
   // 4. Save the config to the profile (0600 because it contains secrets)
   const config: Config = {
@@ -329,6 +321,16 @@ export const setupCommand = async (args: string[]): Promise<void> => {
     await setCurrentProfile(profileName);
     log.info(`Set default profile to '${profileName}'`);
   }
+
+  // After the save: the Worker already runs with these secrets, so a failure here (an
+  // account at its Cron Trigger limit) must not leave a profile that does not hold them.
+  const cronNote = cronTriggerNote(
+    await syncCronTrigger(
+      { accountId: auth.accountId, apiToken: auth.apiToken, workerName },
+      existing?.routing,
+    ),
+  );
+  if (cronNote !== null) log.info(cronNote);
 
   // 5. Confirm the new version has propagated before trusting any status it reports
   //    (a HEAD liveness check passes even while the old version is still served, causing a 403 in the browser)

@@ -188,9 +188,12 @@ Execution steps (inspects the state and runs only what's needed):
    manually configured source), and `--force-new-encryption-key` covers a deliberate reset
 2. Deploy the prebuilt Worker bundle bundled with the CLI via the Cloudflare API. Secrets
    are included in the version upload as `secret_text` bindings; the routing configuration
-   and a `DEPLOY_ID` unique to this deploy are included as plain text bindings. Then
-   converge the Worker's Cron Triggers as `pulse deploy` does (§2.2)
-3. Write config.json (0600). On the first setup, also set `current`
+   and a `DEPLOY_ID` unique to this deploy are included as plain text bindings
+3. Write config.json (0600). On the first setup, also set `current`. Then converge the Worker's
+   Cron Triggers as `pulse deploy` does (§2.2). This comes after the write on purpose: the
+   Worker already runs with the secrets this setup generated, so the profile must hold them
+   before a failure here (for example the account's Cron Trigger limit) can stop setup. A failure
+   exits non-zero with the same message and hint as in `pulse deploy`
 4. Confirm **propagation of the new version** by waiting until `GET /admin/status` returns
    the `DEPLOY_ID` just injected (a mere liveness check would pass even while the old
    version is still being served, leading to a 403 in the browser). Then read
