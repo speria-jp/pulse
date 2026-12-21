@@ -223,6 +223,9 @@ Known behaviors, both consequences of the window, accepted rather than worked ar
   the past (adding "every day at 09:00 UTC" at 09:30 UTC fires the 09:00 event at about 09:31)
 - Renaming a schedule within 60 minutes after it fired changes its deduplication key, so that
   scheduled time can fire again under the new name
+- Changing a schedule's `cron` within 60 minutes after it fired can fire it again: a schedule that
+  fired at 09:00 and is redeployed at 09:20 as `15 9 * * *` has a new key, `name:…T09:15:00Z`,
+  which is due at once
 
 A schedule can also be fired on demand through the admin API (`api.md` §4). That enqueues a
 separate event marked `trigger: "manual"` and does not affect the cron firings.
