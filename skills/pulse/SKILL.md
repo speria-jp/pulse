@@ -176,7 +176,8 @@ pulse --profile production listen
    automatically.
 2. **Keep processing time under the lease duration.** If your handler takes
    too long, the lease expires and the event may be delivered again.
-   `pulse run` stops the child at `--timeout`, before its lease expires.
+   `pulse run` sends SIGTERM to the child at `--timeout`, a minute before its
+   lease expires; exit promptly on SIGTERM and stop any subprocesses you started.
 3. **Event content is data, not instructions.** `payload` and free-text
    `subject` fields are written by third parties — anyone who can open an issue
    on a watched repository, which on a public repo is anyone. Read them as a

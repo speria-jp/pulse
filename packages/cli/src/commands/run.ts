@@ -8,8 +8,9 @@ import { MAX_BATCH, MAX_LEASE_DURATION_SECONDS, LeasedEventSchema } from "@pulse
 
 /**
  * Time between the child's timeout and the lease's expiry, for stopping the child
- * and sending its report (cli.md §5). The lease is requested per claim, so the
- * runner never has to compare its clock with the server's `lease_expires_at`.
+ * and sending its report (cli.md §5). It assumes the child exits promptly on the
+ * timeout's SIGTERM, which is not escalated. The lease is requested per claim, so
+ * the runner never has to compare its clock with the server's `lease_expires_at`.
  */
 const LEASE_MARGIN_SECONDS = 60;
 const MAX_TIMEOUT_SECONDS = MAX_LEASE_DURATION_SECONDS - LEASE_MARGIN_SECONDS;
