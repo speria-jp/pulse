@@ -137,6 +137,27 @@ temp HOME / `PULSE_WRANGLER_BIN`).
 - A failed refresh says so and names the fix; otherwise the wrangler option merely disappears
   from the auth menu, which reads as "pulse forgot I am logged in"
 
+## Admin API client
+
+Layer: cli (unit, in-process against a mock Worker). The client behind every command that reads or
+writes inbox definitions (`cli.md` §4).
+
+- Sends the admin token as `Authorization: Bearer <admin_token>` and never in the URL
+- A success response is parsed into the shared response schema and needs no other request
+- An unknown field at the top level of a response is ignored; an unknown field inside a definition
+  is an unexpected response
+- A `PUT` sends its body as JSON, and inbox names are encoded into the path
+- A 401 from an inbox definition endpoint (or the schedule trigger) reads `GET /admin/status`, with
+  the same token: a 401 there, a response with `inbox_definitions: true`, or a status that cannot
+  be read report an invalid admin token, with the status; a response without `inbox_definitions`
+  reports an outdated Worker and names `pulse deploy`
+- 400, 404 and 409 become `invalid_request`, `not_found` and `conflict`, keeping the Worker's
+  message
+- Any other status fails with the status and only the first 200 characters of the body
+- A success body that is not JSON, or does not match the schema, fails as an unexpected response
+- A network failure is returned as a failure naming the endpoint, not thrown
+- A profile without `admin_token` gives no client, and the error names `pulse setup --name <worker>`
+
 ## Config and profiles
 
 - Reads the config of the profile specified with `--profile <name>`

@@ -376,6 +376,26 @@ accepts responsibility for the event.
 
 ## 4. Inbox operations
 
+Inbox definitions live in the deployed Worker (`architecture.md` §3.1). The commands in this
+section that read or write them — `pulse inbox list`, `create`, `update` and `delete`, and
+`pulse schedule list` and `trigger` — call the admin API (`api.md` §4) with
+`Authorization: Bearer <admin_token>`:
+
+- A profile without `admin_token` exits 1 and tells the user to run `pulse setup`, before any
+  request
+- A Worker deployed before the inbox definition endpoints answers them with 401, as it answers an
+  invalid admin token (`api.md` §4). Only when one of them answers 401 does the CLI read
+  `GET /admin/status`: a 401 there, or a response with `inbox_definitions: true`, means the
+  profile's admin token is not the deployed one; a response without `inbox_definitions` means the
+  Worker is outdated, and the command tells the user to run `pulse deploy` with this version of
+  the CLI first. A request that succeeds costs no extra request
+- A message from the Worker (a 400 names the field and the constraint) is printed as it is; the
+  CLI branches only on the HTTP status
+- The CLI ignores fields it does not know at the top level of a response, so a Worker that adds one
+  does not break an older CLI. Inside a definition it does not: `update` writes back what it read,
+  and must not drop a field it cannot represent, so such a response is an error that names both
+  remedies (update the CLI, or `pulse deploy` when the Worker is the older one)
+
 ### 4.1 Reference
 
 ```console
