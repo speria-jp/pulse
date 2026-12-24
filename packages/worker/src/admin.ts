@@ -18,13 +18,14 @@ import {
   AdminSessionRequestSchema,
   ScheduleTriggerResponseSchema,
   toScheduleTimestamp,
+  findSchedule,
 } from "@pulse/shared";
 import type { GithubOwnerType } from "@pulse/shared";
 import type { InboxDO } from "./inbox-do.js";
 import { encrypt, decrypt } from "./crypto.js";
 import { isRegisteredSource } from "./registry.js";
 import { extractBearerToken, timingSafeEqual } from "./auth.js";
-import { scheduleFor } from "./routing.js";
+import { readCurrentRouting } from "./routing.js";
 import { buildScheduleEnvelope } from "./schedule.js";
 
 // Upper bound for a source webhook secret (api.md §4).
@@ -40,9 +41,6 @@ type AdminEnv = {
   // Injected at deploy time as a plain text binding (not a secret). Optional so
   // a from-source deployment without it still responds (returns null).
   DEPLOY_ID?: string;
-  // Deployed routing config (architecture.md §3.1); declares the schedules a manual
-  // trigger may fire.
-  ROUTING_CONFIG?: string;
 };
 
 type AdminRouterOptions = {
@@ -224,13 +222,13 @@ export const createAdminRouter = (
 
   // POST /admin/inboxes/:inbox/schedules/:name/trigger — fire a declared schedule now.
   //
-  // Only what the deployed routing declares can be fired, so this cannot write to an
-  // inbox or under a name the operator has not configured. The random suffix keeps a
-  // manual firing from colliding with, and so suppressing, a cron firing (api.md §4).
+  // Only what the current inbox definitions declare can be fired, so this cannot write
+  // to an inbox or under a name the operator has not configured. The random suffix keeps
+  // a manual firing from colliding with, and so suppressing, a cron firing (api.md §4).
   router.post("/inboxes/:inbox/schedules/:name/trigger", async (c) => {
     const inbox = c.req.param("inbox");
     const name = c.req.param("name");
-    const schedule = scheduleFor(c.env.ROUTING_CONFIG, inbox, name);
+    const schedule = findSchedule(await readCurrentRouting(c.env.INBOX), inbox, name);
     if (schedule === undefined) {
       return c.json({ code: "not_found", message: "unknown inbox or schedule" }, 404);
     }

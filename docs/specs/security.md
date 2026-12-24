@@ -62,12 +62,14 @@ signature to verify. What takes its place:
 
 - Only the Worker creates them. The source name `schedule` is reserved and never registered as a
   webhook adapter, so no request to `/webhook/*` can produce an event with that source. The manual
-  trigger (`api.md` §4) requires the admin token and fires only a schedule the deployed
-  configuration declares
-- A schedule's `data` is part of the routing configuration, which is deployed as a **plain text
-  binding**: anyone who can view the Worker's settings in the Cloudflare dashboard can read it.
-  **It must never contain a secret.** A consumer that needs a token keeps it in its own local
-  environment
+  trigger (`api.md` §4) requires the admin token and fires only a schedule an inbox definition
+  declares
+- A schedule's `data` is part of its inbox's definition, which is stored in plain text in the
+  `default` inbox's Durable Object, returned by the admin API, and meant to be committed to the
+  repository of the consumer that owns the inbox. An instance initialized from a routing binding
+  (`architecture.md` §3.1) also keeps that binding where anyone who can view the Worker's settings
+  in the Cloudflare dashboard can read it. **It must never contain a secret.** A consumer that
+  needs a token keeps it in its own local environment
 - The payload remains untrusted. `data` comes from the operator's own configuration, but
   consumers handle every source's payload the same way: an exception for one source splits
   consumer code by source and invites trusting content that came from elsewhere

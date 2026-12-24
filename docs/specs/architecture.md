@@ -230,8 +230,8 @@ interchangeable (§3) still applies, so mix them only when one consumer handles 
   the local time zone of the machine it runs on, to check a conversion before deploying it
 - Schedules are UTC-only because time zone support would load time zone data into the Worker,
   which costs about 7 ms of CPU on each cold isolate; the Workers Free plan allows 10 ms per
-  invocation, and the Worker parses the routing configuration, schedules included, on the first
-  request of every isolate. `timezone` is still required, and must say `"UTC"`, so that every
+  invocation, and an isolate parses the inbox definitions, schedules included, whenever it reads a
+  revision it does not hold (§3.1). `timezone` is still required, and must say `"UTC"`, so that every
   configuration states its zone: supporting more zones later only widens the accepted values, and
   no existing configuration changes meaning
 - When both day of month and day of week are restricted, a day matching either one fires the
@@ -243,19 +243,21 @@ interchangeable (§3) still applies, so mix them only when one consumer handles 
   (`0 12 1 * +MON`), which requires day of month and day of week to match together
 - A `cron` that can never fire, such as `0 9 31 2 *` (February 31), is rejected
 - `data` is at most 4096 bytes as UTF-8 JSON, and must not hold a secret (`security.md` §2.1)
-- A deployment declares at most 50 schedules across all inboxes, which bounds the Durable Object
-  calls one tick makes
+- An instance declares at most 50 schedules across all inboxes, which bounds the Durable Object
+  calls one tick makes. A definition write that would exceed it is rejected
 - Unknown keys in a schedule are rejected rather than ignored, so a misspelled `data` is an error
   instead of a schedule that fires with `data: null`
-- The CLI validates schedules before deploying, and the Worker validates them again when it parses
-  the routing configuration. As with the rest of the configuration, a broken one fails loudly
+- The Worker validates schedules when a definition is written (`api.md` §4) and again whenever it
+  reads the definitions. As with the rest of the definitions, a broken one fails loudly
 
 **Firing model.** The Worker carries a single Cron Trigger, `* * * * *`, and only while at least
 one schedule is declared (`pulse deploy` registers and removes it, `cli.md` §2.2). On every tick,
 with `now` the tick's scheduled time, the Worker evaluates every schedule. For each, it takes the
 **latest scheduled time in the lookback window (now − 60 minutes, now]**, if there is one, and
 enqueues it only when the whole minutes elapsed since that time are one of the **retry offsets
-0, 1, 2, 4, 8, 15, 30 and 59**. On any other tick the schedule is skipped.
+0, 1, 2, 4, 8, 15, 30 and 59**. On any other tick the schedule is skipped. Each tick reads the
+current inbox definitions from the `default` inbox's Durable Object, so a written schedule takes
+part from the next tick.
 
 - The event's `source_event_id` is `{name}:{scheduled time}`, the time in ISO 8601 UTC at seconds
   precision (`weekly_report:2026-12-21T00:00:00Z`). Every retry of a scheduled time enqueues the
@@ -274,10 +276,10 @@ enqueues it only when the whole minutes elapsed since that time are one of the *
 - Every due schedule is attempted. One that fails to enqueue is logged (`schedule_fire_failed`)
   and does not hold back the others; the tick then reports failure, and the next retry offset
   tries again
-- A routing configuration that does not parse fails the whole tick: it logs `schedule_tick_failed`
-  and enqueues nothing. The CLI validates before deploying, so this means a broken deployment, as
-  it does for ingress (§3.1); after a fixed deploy, the next retry offset inside the window
-  enqueues what the failed ticks missed
+- Inbox definitions that cannot be read fail the whole tick: it logs `schedule_tick_failed` and
+  enqueues nothing. Definitions are validated when written, so this means broken definitions or an
+  unreachable `default` inbox, as it does for ingress (§3.1); once that clears, the next retry
+  offset inside the window enqueues what the failed ticks missed
 - The retention minimum (7200 seconds, §4.6) is longer than the window, so an event's
   deduplication row outlives every tick that could enqueue its scheduled time again. An acked
   event stays as `completed` until retention removes it, so acking does not re-arm it
@@ -302,13 +304,13 @@ fail.
 
 Known behaviors, all consequences of the window, accepted rather than worked around:
 
-- A deploy that adds a schedule can fire it for a scheduled time up to 60 minutes in the past, at
+- A write that adds a schedule can fire it for a scheduled time up to 60 minutes in the past, at
   the next retry offset of that time (adding "every day at 09:00 UTC" at 09:25 UTC fires the 09:00
   event at 09:30, its +30 offset)
 - Renaming a schedule within 60 minutes after it fired changes its deduplication key, so that
   scheduled time can fire again under the new name
 - Changing a schedule's `cron` within 60 minutes after it fired can fire it again: a schedule that
-  fired at 09:00 and is redeployed at 09:20 as `15 9 * * *` has a new key, `name:…T09:15:00Z`,
+  fired at 09:00 and is rewritten at 09:20 as `15 9 * * *` has a new key, `name:…T09:15:00Z`,
   which is enqueued at its next retry offset (09:23, its +8)
 
 A schedule can also be fired on demand through the admin API (`api.md` §4). That enqueues a

@@ -9,8 +9,9 @@
  * InboxDO; response shape / validation is tested with an injected env + mock DO.
  */
 import { env as testEnv, runInDurableObject } from "cloudflare:test";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
+import { InboxConfigSchema } from "@pulse/shared";
 import { createAdminRouter } from "./admin.js";
 import { createIngressRouter } from "./ingress.js";
 import { decrypt } from "./crypto.js";
@@ -31,7 +32,6 @@ type AdminEnv = {
   ADMIN_TOKEN: string;
   ENCRYPTION_KEY: string;
   DEPLOY_ID?: string;
-  ROUTING_CONFIG?: string;
 };
 
 const makeRealEnv = (overrides: Partial<AdminEnv> = {}): AdminEnv => ({
@@ -715,7 +715,7 @@ describe("Bearer scheme parsing", () => {
 
 // --- POST /admin/inboxes/:inbox/schedules/:name/trigger ---
 
-const TRIGGER_ROUTING = JSON.stringify({
+const TRIGGER_ROUTING = {
   inboxes: {
     "manual-trigger": {
       schedules: {
@@ -724,7 +724,7 @@ const TRIGGER_ROUTING = JSON.stringify({
     },
     "manual-plain": { subscribe: [{ source: "github", event_types: ["*"] }] },
   },
-});
+};
 const TRIGGER_NOW = Date.parse("2026-12-22T03:04:05.678Z");
 
 const makeTriggerApp = (): Hono<{ Bindings: AdminEnv }> => {
@@ -743,10 +743,17 @@ type TriggerResponse = {
   scheduled_at: string;
 };
 
-const triggerEnv = (): AdminEnv => makeRealEnv({ ROUTING_CONFIG: TRIGGER_ROUTING });
+const triggerEnv = (): AdminEnv => makeRealEnv();
 
 describe("POST /admin/inboxes/:inbox/schedules/:name/trigger", () => {
   const path = "/admin/inboxes/manual-trigger/schedules/weekly_report/trigger";
+
+  // The real default inbox holds the definitions the trigger reads (architecture.md §3.1)
+  beforeAll(async () => {
+    for (const [inbox, definition] of Object.entries(TRIGGER_ROUTING.inboxes)) {
+      await controlStub().putInboxDefinition(inbox, null, InboxConfigSchema.parse(definition));
+    }
+  });
 
   it("enqueues a manual firing and returns 201 with its event id", async () => {
     const res = await postTrigger(path, triggerEnv());
@@ -788,19 +795,34 @@ describe("POST /admin/inboxes/:inbox/schedules/:name/trigger", () => {
     ["an inbox without schedules", "manual-plain", "weekly_report"],
     ["an inherited inbox key", "constructor", "weekly_report"],
     ["an inherited schedule key", "manual-trigger", "toString"],
-  ])("returns 404 for %s without touching a Durable Object", async (_label, inbox, name) => {
-    const env = makeMockEnv(makeMockDoStub(), { ROUTING_CONFIG: TRIGGER_ROUTING });
+  ])("returns 404 for %s without enqueueing", async (_label, inbox, name) => {
+    const stub = {
+      ...makeMockDoStub(),
+      getRouting: vi
+        .fn()
+        .mockResolvedValue({ revision: 1, config: JSON.stringify(TRIGGER_ROUTING) }),
+      enqueue: vi.fn(),
+    };
+    const env = makeMockEnv(stub);
 
     const res = await postTrigger(`/admin/inboxes/${inbox}/schedules/${name}/trigger`, env);
 
     expect(res.status).toBe(404);
     expect(((await res.json()) as { code: string }).code).toBe("not_found");
-    expect(env.INBOX.get).not.toHaveBeenCalled();
+    expect(stub.enqueue).not.toHaveBeenCalled();
   });
 
-  it("returns 404 when no routing config is deployed", async () => {
-    const res = await postTrigger(path, makeRealEnv());
-    expect(res.status).toBe(404);
+  it("fires a schedule as soon as it is written, and returns 404 once it is deleted", async () => {
+    const removed = "/admin/inboxes/manual-removed/schedules/weekly_report/trigger";
+    await controlStub().putInboxDefinition("manual-removed", null, {
+      subscribe: [],
+      schedules: { weekly_report: { cron: "0 0 * * 1", timezone: "UTC" } },
+    });
+    expect((await postTrigger(removed, triggerEnv())).status).toBe(201);
+
+    await controlStub().deleteInboxDefinition("manual-removed");
+
+    expect((await postTrigger(removed, triggerEnv())).status).toBe(404);
   });
 
   it("returns 401 without the admin token", async () => {

@@ -85,8 +85,9 @@ Setup is CLI-driven (`pulse setup`); see [cli.md](cli.md) for the CLI-side tests
   `{ inbox, schedule, event_id, scheduled_at }` naming the stored event
 - Every call stores a new event
 - An undeclared inbox, an undeclared schedule, an inbox without schedules, and an inherited key
-  (`constructor`, `toString`) return 404 without touching a Durable Object
-- Without a deployed routing config, returns 404
+  (`constructor`, `toString`) return 404 without enqueueing
+- A schedule written to the inbox definitions can be fired at once, and returns 404 once its
+  definition is deleted
 - Without the admin token, returns 401
 
 ## GET /connect/github (Manifest flow entry page)

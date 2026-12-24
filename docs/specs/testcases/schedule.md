@@ -15,11 +15,13 @@ passed explicitly. The evaluation itself is covered in [shared.md](shared.md).
 - A tick 30 minutes late still enqueues the scheduled time (a later retry offset repairs missed
   ticks)
 - An inbox without schedules is untouched
-- Without a deployed routing config, a tick touches no Durable Object
+- With no schedule declared, a tick touches no Durable Object but the `default` inbox's
+- A schedule written to the `default` inbox's Durable Object fires from the next tick
 - `schedule_fired` is logged once per stored event, not on a deduplicated repeat
 - When one schedule's enqueue throws, the other schedules are still enqueued, a
   `schedule_fire_failed` line names the inbox, schedule and scheduled time, and the tick rejects
-- When the routing config does not parse (invalid JSON, or a schedule the schema rejects), the
-  tick logs one `schedule_tick_failed` line with its scheduled time and rejects, touching no
-  Durable Object
+- When the inbox definitions cannot be read (the `default` inbox's Durable Object throws, or
+  returns definitions that are invalid JSON or hold a schedule the schema rejects), the tick logs
+  one `schedule_tick_failed` line with its scheduled time and rejects, touching no Durable Object
+  but the `default` inbox's
 - The exported `scheduled` handler fires the schedules due at the controller's `scheduledTime`

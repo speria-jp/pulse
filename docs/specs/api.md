@@ -253,9 +253,9 @@ re-running replaces the value).
 ### POST /admin/inboxes/{inbox}/schedules/{name}/trigger
 
 Fires a schedule now, so a consumer can be tested without waiting for the next scheduled time
-(`architecture.md` §3.2). Only a schedule the deployed routing configuration declares on that
-inbox can be fired: an undeclared inbox or schedule returns 404, as does any request when no
-configuration is deployed.
+(`architecture.md` §3.2). Only a schedule the inbox's current definition declares can be fired:
+an undeclared inbox or schedule returns 404. The definition is read from the `default` inbox's
+Durable Object on every call, so a schedule can be fired as soon as it is written.
 
 - body: none
 - Enqueues one schedule event (`events.md` §8) into the inbox, with `subject.trigger: "manual"`,

@@ -18,10 +18,6 @@ export type FullEnv = WorkerEnv & {
   // Plain text binding injected per deploy (propagation check). Not a secret,
   // so it is excluded from the fail-closed guard.
   DEPLOY_ID?: string;
-  // The routing configuration the default inbox's Durable Object initializes the inbox
-  // definitions from, once (architecture.md §3.1). Optional: without it the definitions
-  // start from the implicit default.
-  ROUTING_CONFIG?: string;
   // Canonical origin of this Worker, injected per deploy. The connect flow builds
   // the App manifest from it rather than from the inbound Host header
   // (security.md §5.3). Optional: a from-source deploy without it falls back.

@@ -10,14 +10,7 @@
  * last revision it received, so the Durable Object sends, and the isolate parses, each
  * revision once.
  */
-import {
-  dueSchedules,
-  findSchedule,
-  RoutingConfigSchema,
-  type DueSchedule,
-  type RoutingConfig,
-  type Schedule,
-} from "@pulse/shared";
+import { RoutingConfigSchema, type RoutingConfig } from "@pulse/shared";
 import type { InboxDO } from "./inbox-do.js";
 import { CONTROL_INBOX, type RoutingSnapshot } from "./inbox-definitions.js";
 
@@ -62,6 +55,21 @@ export const acceptRoutingSnapshot = (
   return base.config;
 };
 
+/**
+ * The current definitions, read from the default DO without the isolate cache: the
+ * cron tick and the manual trigger run rarely, and act on what is declared now
+ * (architecture.md §3.2). Throws when they cannot be read.
+ */
+export const readCurrentRouting = async (
+  namespace: DurableObjectNamespace<InboxDO>,
+): Promise<RoutingConfig> => {
+  const snapshot = await controlStub(namespace).getRouting(null);
+  if (!("config" in snapshot)) {
+    throw new Error(`routing revision ${snapshot.revision} arrived without its definitions`);
+  }
+  return RoutingConfigSchema.parse(JSON.parse(snapshot.config));
+};
+
 /** How long the consumer API trusts a cached "declared" (architecture.md §3.1). */
 export const ROUTING_CACHE_TTL_MS = 60_000;
 
@@ -97,29 +105,3 @@ export const isDeclaredInbox = async (
 export const resetRoutingCache = (): void => {
   held = null;
 };
-
-// Cached per isolate: the binding is constant for a given Worker version.
-let cached: { raw: string; config: RoutingConfig } | null = null;
-
-/**
- * Throws on invalid JSON / schema. The CLI validates before deploying, so reaching
- * that means a broken deployment; failing loudly is the signal we want (the source
- * will redeliver after a fix, and a consumer sees a 500 rather than a wrong answer).
- */
-const parseRouting = (raw: string): RoutingConfig => {
-  if (cached === null || cached.raw !== raw) {
-    cached = { raw, config: RoutingConfigSchema.parse(JSON.parse(raw)) };
-  }
-  return cached.config;
-};
-
-/** The schedules one tick at `now` enqueues; none when no config is deployed. */
-export const dueSchedulesAt = (raw: string | undefined, now: number): DueSchedule[] =>
-  dueSchedules(raw ? parseRouting(raw) : undefined, now);
-
-/** A schedule the deployment declares on that inbox, or undefined. */
-export const scheduleFor = (
-  raw: string | undefined,
-  inbox: string,
-  name: string,
-): Schedule | undefined => findSchedule(raw ? parseRouting(raw) : undefined, inbox, name);

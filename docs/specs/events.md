@@ -197,7 +197,7 @@ escape hatch).
 
 ## 8. Schedule source
 
-Events the Worker generates from the schedules declared in the routing configuration
+Events the Worker generates from the schedules declared in the inbox definitions
 (`architecture.md` §3.2). There is no webhook and no adapter. The source name `schedule` is
 reserved: it is never registered in the adapter registry (so `/webhook/schedule` returns 404 like
 any unregistered source), and a subscribe rule may not name it.

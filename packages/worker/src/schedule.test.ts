@@ -2,24 +2,56 @@
  * Testcases: docs/specs/testcases/schedule.md §Firing
  * `fireDueSchedules` is driven with an explicit tick time against real InboxDO
  * storage. Each test declares its own inboxes so storage does not leak between them.
+ * Most tests hand the tick its definitions through a default inbox that answers
+ * `getRouting` with them; one writes them to the real default inbox.
  */
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LeasedEvent } from "@pulse/shared";
 import type { InboxDO } from "./inbox-do.js";
+import type { RoutingSnapshot } from "./inbox-definitions.js";
 import { fireDueSchedules, type ScheduleEnv } from "./schedule.js";
 
 // The weekly schedule's firing: Monday 00:00 UTC (09:00 in Asia/Tokyo)
 const MONDAY_MIDNIGHT_UTC = Date.parse("2026-12-21T00:00:00Z");
 const MINUTE = 60_000;
-const weekly = { cron: "0 0 * * 1", timezone: "UTC" };
+const weekly = { cron: "0 0 * * 1", timezone: "UTC" as const };
 
 const inboxStub = (name: string): DurableObjectStub<InboxDO> =>
   env.INBOX.get(env.INBOX.idFromName(name));
 
+const DEFAULT_ID = env.INBOX.idFromName("default");
+const BROKEN_ID = { broken: true } as unknown as DurableObjectId;
+
+/**
+ * The real namespace, except that the default inbox answers `getRouting` with
+ * `getRouting`, and the inbox named `broken`, if any, throws from `enqueue`.
+ */
+const namespaceWith = (
+  getRouting: () => Promise<RoutingSnapshot>,
+  broken?: string,
+): DurableObjectNamespace<InboxDO> =>
+  ({
+    idFromName: (name: string) => (name === broken ? BROKEN_ID : env.INBOX.idFromName(name)),
+    get: (id: DurableObjectId) => {
+      if (id === BROKEN_ID) {
+        return {
+          enqueue: async () => {
+            throw new Error("storage failure (test)");
+          },
+        };
+      }
+      return id.equals(DEFAULT_ID) ? { getRouting } : env.INBOX.get(id);
+    },
+  }) as unknown as DurableObjectNamespace<InboxDO>;
+
+const snapshotOf = (config: string) => async (): Promise<RoutingSnapshot> => ({
+  revision: 1,
+  config,
+});
+
 const envWith = (routing: object): ScheduleEnv => ({
-  INBOX: env.INBOX,
-  ROUTING_CONFIG: JSON.stringify(routing),
+  INBOX: namespaceWith(snapshotOf(JSON.stringify(routing))),
 });
 
 const logLines = (spy: { mock: { calls: unknown[][] } }): Record<string, unknown>[] =>
@@ -117,12 +149,27 @@ describe("fireDueSchedules", () => {
     expect(await inboxStub("fire-without").peek({})).toEqual([]);
   });
 
-  it("does nothing when no routing config is deployed", async () => {
+  it("touches no Durable Object but the default inbox's when no schedule is declared", async () => {
     const idFromName = vi.spyOn(env.INBOX, "idFromName");
+    const routing = { inboxes: { "fire-none": { subscribe: [] } } };
+
+    await fireDueSchedules(envWith(routing), MONDAY_MIDNIGHT_UTC);
+
+    expect(idFromName.mock.calls).toEqual([["default"]]);
+  });
+
+  it("fires a schedule written to the default inbox's Durable Object from the next tick", async () => {
+    const control = inboxStub("default");
+    const put = await control.putInboxDefinition("fire-applied", null, {
+      subscribe: [],
+      schedules: { weekly_report: weekly },
+    });
+    expect(put.ok).toBe(true);
 
     await fireDueSchedules({ INBOX: env.INBOX }, MONDAY_MIDNIGHT_UTC);
 
-    expect(idFromName).not.toHaveBeenCalled();
+    const events = await inboxStub("fire-applied").peek({});
+    expect(events.map((e) => e.source_event_id)).toEqual(["weekly_report:2026-12-21T00:00:00Z"]);
   });
 
   it("logs schedule_fired once per stored event", async () => {
@@ -143,21 +190,31 @@ describe("fireDueSchedules", () => {
   });
 });
 
-describe("fireDueSchedules — a malformed routing config", () => {
+describe("fireDueSchedules — inbox definitions that cannot be read", () => {
   it.each([
-    ["invalid JSON", "{not json"],
+    ["invalid JSON", snapshotOf("{not json")],
     [
       "a schedule the schema rejects",
-      JSON.stringify({
-        inboxes: { "fire-malformed": { schedules: { job: { cron: "0 9 * *", timezone: "UTC" } } } },
-      }),
+      snapshotOf(
+        JSON.stringify({
+          inboxes: {
+            "fire-malformed": { schedules: { job: { cron: "0 9 * *", timezone: "UTC" } } },
+          },
+        }),
+      ),
     ],
-  ])("logs schedule_tick_failed and rejects for %s", async (_label, raw) => {
+    [
+      "a default inbox that throws",
+      async (): Promise<RoutingSnapshot> => {
+        throw new Error("default inbox unreachable (test)");
+      },
+    ],
+  ])("logs schedule_tick_failed and rejects for %s", async (_label, getRouting) => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const idFromName = vi.spyOn(env.INBOX, "idFromName");
 
     await expect(
-      fireDueSchedules({ INBOX: env.INBOX, ROUTING_CONFIG: raw }, MONDAY_MIDNIGHT_UTC),
+      fireDueSchedules({ INBOX: namespaceWith(getRouting) }, MONDAY_MIDNIGHT_UTC),
     ).rejects.toThrow();
 
     expect(logLines(errorSpy)).toEqual([
@@ -167,27 +224,15 @@ describe("fireDueSchedules — a malformed routing config", () => {
         message: expect.any(String),
       },
     ]);
-    expect(idFromName).not.toHaveBeenCalled();
+    expect(idFromName.mock.calls).toEqual([["default"]]);
   });
 });
 
 describe("fireDueSchedules — one schedule failing", () => {
   // The namespace is real except for one inbox, whose enqueue throws
   const BROKEN = "fire-broken";
-  const brokenId = { broken: true } as unknown as DurableObjectId;
   const envWithBrokenInbox = (routing: object): ScheduleEnv => ({
-    INBOX: {
-      idFromName: (name: string) => (name === BROKEN ? brokenId : env.INBOX.idFromName(name)),
-      get: (id: DurableObjectId) =>
-        id === brokenId
-          ? {
-              enqueue: async () => {
-                throw new Error("storage failure (test)");
-              },
-            }
-          : env.INBOX.get(id),
-    } as unknown as DurableObjectNamespace<InboxDO>,
-    ROUTING_CONFIG: JSON.stringify(routing),
+    INBOX: namespaceWith(snapshotOf(JSON.stringify(routing)), BROKEN),
   });
 
   const routing = {
