@@ -120,7 +120,6 @@ describe("admin API client", () => {
         "a status that declares inbox_definitions",
         { body: { deploy_id: "d", inbox_definitions: true } },
       ],
-      ["a status that cannot be read", { status: 502, body: "<html>bad gateway</html>" }],
     ])("reports an invalid admin token on %s", async (_label, status: MockResponse) => {
       respond = (path) =>
         path === "/admin/status" ? status : { status: 401, body: { code: "unauthorized" } };
@@ -147,6 +146,33 @@ describe("admin API client", () => {
       expect(errorOf(result).code).toBe("outdated_worker");
       expect(errorOf(result).message).toContain("pulse deploy");
     });
+
+    it.each([
+      [
+        "another status, with the start of its body",
+        { status: 502, body: "<html>bad gateway</html>" },
+        ["502", "<html>bad gateway</html>"],
+      ],
+      [
+        "a body that does not parse, as an unexpected response",
+        { body: "<html>ok</html>" },
+        ["Unexpected response"],
+      ],
+      ["a dropped connection, naming the endpoint", { disconnect: true }, ["Could not reach"]],
+    ])(
+      "reports a failed /admin/status as %s, not as an invalid token",
+      async (_label, status: MockResponse, fragments: string[]) => {
+        respond = (path) =>
+          path === "/admin/status" ? status : { status: 401, body: { code: "unauthorized" } };
+
+        const result = await client().getInboxDefinition("default");
+
+        const error = errorOf(result);
+        expect(error.code).toBe("failed");
+        for (const fragment of fragments) expect(error.message).toContain(fragment);
+        expect(error.message).not.toContain("admin_token");
+      },
+    );
 
     it("applies the same check to the schedule trigger", async () => {
       respond = (path) =>

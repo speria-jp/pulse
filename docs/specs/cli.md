@@ -405,7 +405,9 @@ section that read or write them — `pulse inbox list`, `create`, `update` and `
   `GET /admin/status`: a 401 there, or a response with `inbox_definitions: true`, means the
   profile's admin token is not the deployed one; a response without `inbox_definitions` means the
   Worker is outdated, and the command tells the user to run `pulse deploy` with this version of
-  the CLI first. A request that succeeds costs no extra request
+  the CLI first. Any other outcome of `GET /admin/status` — another status, a body that does not
+  parse, a network failure — says nothing about the token, so it is reported as that failure, with
+  its status, rather than as an invalid token. A request that succeeds costs no extra request
 - A message from the Worker (a 400 names the field and the constraint) is printed as it is; the
   CLI branches only on the HTTP status
 - The CLI ignores fields it does not know at the top level of a response, so a Worker that adds one

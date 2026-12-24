@@ -180,9 +180,12 @@ writes inbox definitions (`cli.md` §4).
   is an unexpected response
 - A `PUT` sends its body as JSON, and inbox names are encoded into the path
 - A 401 from an inbox definition endpoint (or the schedule trigger) reads `GET /admin/status`, with
-  the same token: a 401 there, a response with `inbox_definitions: true`, or a status that cannot
-  be read report an invalid admin token, with the status; a response without `inbox_definitions`
-  reports an outdated Worker and names `pulse deploy`
+  the same token: a 401 there, or a response with `inbox_definitions: true`, reports an invalid
+  admin token, with the status; a response without `inbox_definitions` reports an outdated Worker
+  and names `pulse deploy`
+- When that `GET /admin/status` answers another status (502), the failure carries that status and
+  the start of the body; a body that does not parse is an unexpected response; a dropped connection
+  is a network failure naming the endpoint. None of them reports an invalid admin token
 - 400, 404 and 409 become `invalid_request`, `not_found` and `conflict`, keeping the Worker's
   message
 - Any other status fails with the status and only the first 200 characters of the body
