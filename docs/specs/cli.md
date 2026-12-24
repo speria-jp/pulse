@@ -583,6 +583,51 @@ event is marked `trigger: "manual"` and does not affect the cron firings
   exits 1 with the status where there is one. A response body quoted in the message is cut to its
   first 200 characters, as a 5xx from the Cloudflare edge is a full HTML page
 
+### 4.5 Definition files (show / diff / apply)
+
+A consumer that owns an inbox keeps that inbox's definition in its own repository, as a file next
+to its code, and applies it to the instance. The deployed definition is still the one in effect
+(`architecture.md` §3.1); the file is how it is written. The file holds no secret, so it can be
+committed, and applying it touches no other inbox.
+
+```console
+pulse inbox show orca-router > pulse/orca-router.json   # the deployed definition, as a file
+pulse inbox diff -f pulse/orca-router.json              # what applying the file would change
+pulse inbox apply -f pulse/orca-router.json             # apply it
+```
+
+#### The definition file
+
+One inbox per file, in plain JSON (no comments):
+
+```json
+{
+  "inbox": "orca-router",
+  "subscribe": [{ "source": "github", "event_types": ["pull_request.*"] }],
+  "retention_seconds": 86400
+}
+```
+
+- `inbox` is required and names the inbox, under the inbox name rule. The name is taken from it,
+  never from the file's name, so renaming the file cannot point it at another inbox
+- The other keys are the inbox's definition (`architecture.md` §3.1, §3.2): `subscribe`,
+  `retention_seconds` and `schedules`, under the same rules as the Worker's. Any other key, at the
+  top level or inside a subscribe rule, is rejected (a schedule rejects one already): a misspelled
+  key is an error, not a setting that silently does nothing
+- The file is the whole definition. A key it leaves out is not kept from the deployed definition:
+  no `retention_seconds` means the default (24 hours), no `schedules` means none, and no
+  `subscribe` means `[]`
+- A file that cannot be read, is not JSON, or does not match is an error naming the file and, for
+  each violation, the field and the constraint. It is checked before any request. The limit of 50
+  schedules across the instance is the Worker's to check when the file is applied (`api.md` §4)
+- A schedule's `data` is part of the file and is returned by the admin API, so it never holds a
+  secret (`security.md` §2.1)
+
+The display (§4, "Displaying a definition") is a valid file. `pulse inbox show <inbox> > <file>`
+writes a file that `pulse inbox apply -f <file>` applies with no change, which is how an inbox
+declared earlier — with `pulse inbox create`, or migrated from a profile's `routing` — moves into a
+consumer's repository.
+
 ---
 
 ## 5. pulse run

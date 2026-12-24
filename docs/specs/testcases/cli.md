@@ -212,6 +212,22 @@ Layer: cli (unit). The display and the diff of `cli.md` §4 ("Displaying a defin
 - Comparing sets of definitions diffs each inbox that differs in ascending name order, leaves out
   equal ones, and shows an inbox on one side only against `/dev/null`
 
+## Definition file
+
+Layer: cli (unit, files in a temp directory). The file `pulse inbox diff` / `apply` read (`cli.md`
+§4.5).
+
+- A file with `subscribe`, `retention_seconds` and `schedules` reads as that definition, with the
+  name taken from `inbox`, whatever the file is called
+- A file with only `inbox` reads as `{ "subscribe": [] }`: an omitted `retention_seconds` or
+  `schedules` stays omitted
+- The display of a definition reads back as the same name and definition
+- An unknown key at the top level, or inside a subscribe rule, is rejected naming the key
+- A missing or invalid `inbox`, and a violation of the definition's schema (`retention_seconds`
+  below the minimum, a reserved source, a schedule's `cron`), are rejected naming the field
+- A file that is not JSON, or JSON that is not an object, is rejected naming the file
+- A file that does not exist is rejected naming the file
+
 ## Cloudflare authentication (non-interactive)
 
 Layer: cli (unit. A temp HOME holds the wrangler config, and `PULSE_WRANGLER_BIN` makes the refresh
