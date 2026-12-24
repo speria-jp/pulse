@@ -9,6 +9,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
+import { countSchedules } from "@pulse/shared";
 import {
   saveConfig,
   loadConfigIfExists,
@@ -322,7 +323,7 @@ export const setupCommand = async (args: string[]): Promise<void> => {
   const cronNote = cronTriggerNote(
     await syncCronTrigger(
       { accountId: auth.accountId, apiToken: auth.apiToken, workerName },
-      existing?.routing,
+      existing?.routing === undefined ? 0 : countSchedules(existing.routing),
     ),
   );
   if (cronNote !== null) log.info(cronNote);

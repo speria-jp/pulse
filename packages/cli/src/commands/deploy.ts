@@ -4,6 +4,7 @@
  *
  * Uses the secrets and worker name saved in the profile. Does not touch the GitHub App or secrets.
  */
+import { countSchedules } from "@pulse/shared";
 import { loadConfig } from "../config.js";
 import {
   resolveWorkerBundle,
@@ -52,7 +53,7 @@ export const deployCommand = async (_args: string[]): Promise<void> => {
   const note = cronTriggerNote(
     await syncCronTrigger(
       { accountId: auth.accountId, apiToken: auth.apiToken, workerName: config.worker_name },
-      config.routing,
+      config.routing === undefined ? 0 : countSchedules(config.routing),
     ),
   );
   if (note !== null) process.stderr.write(`  ${note}\n`);

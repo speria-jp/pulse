@@ -12,7 +12,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
-import { countSchedules, SCHEDULE_TICK_CRON, type RoutingConfig } from "@pulse/shared";
+import { SCHEDULE_TICK_CRON, type RoutingConfig } from "@pulse/shared";
 import { z } from "zod";
 import { log } from "./prompts.js";
 
@@ -308,9 +308,10 @@ const cronTriggerError = async (res: Response, action: "read" | "update"): Promi
 export type CronTriggerSync = "registered" | "removed" | "unchanged";
 
 /**
- * Converges the Worker's Cron Triggers to the single `* * * * *` trigger while any
- * schedule is declared, and to none otherwise (architecture.md §3.2). Cron Triggers
- * are not part of the script upload, so this runs after it.
+ * Converges the Worker's Cron Triggers to the single `* * * * *` trigger while the
+ * instance declares any schedule (`scheduleCount` across every inbox), and to none
+ * otherwise (architecture.md §3.2). Cron Triggers are not part of the script upload,
+ * so this runs after it.
  *
  * It reads before it writes. The PUT replaces the whole set and answers with only the
  * new one, so the GET is what tells a first registration — which takes up to 15
@@ -319,11 +320,11 @@ export type CronTriggerSync = "registered" | "removed" | "unchanged";
  */
 export const syncCronTrigger = async (
   options: { accountId: string; apiToken: string; workerName: string },
-  routing: RoutingConfig | undefined,
+  scheduleCount: number,
 ): Promise<CronTriggerSync> => {
   const { accountId, apiToken, workerName } = options;
   const url = `${CLOUDFLARE_API}/accounts/${segment(accountId)}/workers/scripts/${segment(workerName)}/schedules`;
-  const desired = routing !== undefined && countSchedules(routing) > 0 ? [SCHEDULE_TICK_CRON] : [];
+  const desired = scheduleCount > 0 ? [SCHEDULE_TICK_CRON] : [];
 
   const currentRes = await fetch(url, { headers: { Authorization: `Bearer ${apiToken}` } });
   if (!currentRes.ok) throw await cronTriggerError(currentRes, "read");

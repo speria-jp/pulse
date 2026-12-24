@@ -193,6 +193,19 @@ fail). The auth of the commands that write inbox definitions (`cli.md` §1.1).
   `CLOUDFLARE_API_TOKEN`, without prompting even when stdin is a TTY
 - Writes nothing to stdout, including the wrangler refresh's diagnostics
 
+## Cron Trigger after a definition write
+
+Layer: cli (unit, in-process against a mock Cloudflare API). The convergence the commands that
+write definitions run with the schedule counts the admin API returns (`cli.md` §4.2).
+
+- When the counts do not cross 0 (0 → 0, 2 → 3, 1 → 1), does nothing: no Cloudflare request, and
+  no credential is needed
+- 0 → 1 registers the single `* * * * *` trigger with the non-interactive credential; 2 → 0
+  removes it
+- A crossing with no credential available fails without a request, saying the definition is
+  applied and naming `pulse deploy` and `CLOUDFLARE_API_TOKEN`
+- A failing Cloudflare call fails with Cloudflare's message and names `pulse deploy`
+
 ## Config and profiles
 
 - Reads the config of the profile specified with `--profile <name>`
