@@ -451,10 +451,9 @@ pulse inbox peek --max 10
 
 ### 4.2 Management (create / update / delete)
 
-An inbox's substance is a declaration in the routing configuration
-(`docs/specs/architecture.md` §3.1); the management commands are helpers that **edit
-`routing` in the profile config and apply it via `pulse deploy`** (with `--no-deploy`, the
-edit is applied only locally, and `pulse deploy` can be run later to batch changes).
+An inbox's substance is its definition in the deployed Worker (`docs/specs/architecture.md`
+§3.1); the management commands are helpers that **write one inbox's definition through the admin
+API** (`api.md` §4), touching no other inbox. Nothing is edited locally and nothing is deployed.
 
 ```console
 pulse inbox create ci-watch --subscribe github:push.*
@@ -464,20 +463,33 @@ pulse inbox delete ci-watch
 
 - `--subscribe <source>:<pattern>` can be repeated. The pattern follows the routing
   configuration's pattern syntax (exact match / prefix wildcard / `*`)
+- The rules are checked locally before any request, so a malformed `--subscribe` exits 1 without
+  one
 - `create` requires `--subscribe` (an implicitly all-subscribing inbox is prone to
-  accidental fan-out duplication). `create` on an existing name is an error (tells the user
-  to use `update`)
-- `update` **replaces** the subscribe rules and keeps the inbox's other settings
-  (`retention_seconds`, `schedules`). An error on a nonexistent name (tells the user to use `create`)
-- Inbox settings other than subscribe rules are edited in the profile config directly and
-  applied with `pulse deploy`
-- `delete` only removes the inbox from the routing; it does not delete events already stored
-  server-side. Tells the user that inflow stops and remaining events will naturally expire
-  via retention (there is no immediate server-side purge)
-- The first time a management command is used on a profile with no routing configured
-  (implicit default-subscribes-all), the previously implicit default is written into the
-  config as an explicit rule (subscribing to `*` on all sources) before the change is
-  applied (this prevents the default inbox from suddenly receiving nothing)
+  accidental fan-out duplication). It writes `{ "subscribe": [...] }` with `PUT` and
+  `expected_revision: null`, so an existing name is refused with 409; that exits 1 telling the
+  user to use `update`
+- `update` reads the inbox's definition and revision (`GET /admin/inboxes/{inbox}`), **replaces**
+  the subscribe rules, keeps the inbox's other settings (`retention_seconds`, `schedules`), and
+  writes the result back naming the revision it read. A nonexistent name (404) exits 1 telling the
+  user to use `create`; a 409 means another write landed between the read and this one, and exits
+  1 telling the user to re-run. A definition already equal to the result is not written
+- Settings other than the subscribe rules are written with a definition file (`pulse inbox apply`)
+- `delete` deletes the definition (`DELETE /admin/inboxes/{inbox}`; a nonexistent name exits 1).
+  It does not delete events already stored server-side. Tells the user that inflow stops and
+  remaining events will naturally expire via retention, under the default now that the inbox is
+  undeclared (there is no immediate server-side purge)
+- On success each command writes a line to stderr and nothing to stdout
+
+**Cron Trigger.** Each write answers with the instance's schedule count before and after it. When
+exactly one of the two is 0 — the instance gained its first schedule or lost its last — the command
+converges the Worker's Cron Trigger as `pulse deploy` does (§2.2), with the Cloudflare credential
+§1.1 describes and no prompt, and prints the same notes (a new trigger may take up to 15 minutes to
+start firing). A write that leaves the count on the same side of 0 makes no Cloudflare request and
+needs no credential. When no credential is available, or Cloudflare fails, the definition stays
+written, and the command exits 1 saying so and telling the user to run `pulse deploy`, which
+converges the trigger: a schedule added without its trigger would silently never fire, so this is
+an error rather than a warning, in the direction that removes the trigger too.
 
 ### 4.3 Selecting an inbox (--inbox)
 
@@ -485,12 +497,10 @@ Every command that uses the consumer API can select its target inbox via the `--
 <name>` global option (defaults to the config's `inbox`, itself defaulting to `default`). It
 is passed to the API as the `inbox` query parameter.
 
-A name the deployed routing configuration does not declare is rejected with 404 (`api.md` §3),
-which surfaces as a command error rather than an empty result. The registry lives in the
-deployment, not the local profile, so a name added with `pulse inbox create --no-deploy` — or a
-profile copied to a machine whose instance is behind — is rejected until `pulse deploy` runs.
-That is the intended reading: without the check the name would silently address an inbox that
-nothing writes to.
+A name the deployed inbox definitions do not declare is rejected with 404 (`api.md` §3), which
+surfaces as a command error rather than an empty result. The registry is the deployed
+definitions, not anything in the local profile. That is the intended reading: without the check the
+name would silently address an inbox that nothing writes to.
 
 ### 4.4 Schedules (pulse schedule)
 

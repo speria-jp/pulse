@@ -251,7 +251,9 @@ interchangeable (§3) still applies, so mix them only when one consumer handles 
   reads the definitions. As with the rest of the definitions, a broken one fails loudly
 
 **Firing model.** The Worker carries a single Cron Trigger, `* * * * *`, and only while at least
-one schedule is declared (`pulse deploy` registers and removes it, `cli.md` §2.2). On every tick,
+one schedule is declared. The CLI registers and removes it, since that takes a Cloudflare credential
+the admin token does not carry: `pulse deploy` (`cli.md` §2.2), and a command that writes a
+definition when the instance's schedule count crosses 0 ↔ 1 or more (`cli.md` §4.2). On every tick,
 with `now` the tick's scheduled time, the Worker evaluates every schedule. For each, it takes the
 **latest scheduled time in the lookback window (now − 60 minutes, now]**, if there is one, and
 enqueues it only when the whole minutes elapsed since that time are one of the **retry offsets

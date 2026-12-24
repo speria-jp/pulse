@@ -287,24 +287,36 @@ write definitions run with the schedule counts the admin API returns (`cli.md` Â
 
 ## pulse inbox create / update / delete
 
-The Cloudflare API is mocked (verifies that deploy is actually run).
+The Worker (`/admin/inboxes`) and the Cloudflare API are mocked.
 
-- `create` appends the inbox to the config's routing and runs deploy
-  (the new inbox appears in the version upload's ROUTING_CONFIG)
-- `create` without `--subscribe` exits with an error
-- `create` with an existing name exits with an error, telling the user to use update
-- `create` on a profile with no routing set materializes the implicit default catch-all
-  as an explicit rule in the config before adding the new one
-- `update` replaces the subscribe rules and runs deploy
-- `update` keeps the inbox's `retention_seconds`
-- `update` keeps the inbox's `schedules`
-- `update` with a nonexistent name exits with an error, telling the user to use create
-- `delete` removes the inbox from routing and runs deploy, telling the user that
-  remaining events will be cleared by retention
-- `delete` with a nonexistent name exits with an error
-- With `--no-deploy`, only edits the config and does not call the Cloudflare API
-- An invalid `--subscribe` format (no source, invalid pattern) exits with an error without
-  changing the config
+- `create` sends `PUT /admin/inboxes/{inbox}` with `expected_revision: null` and only the subscribe
+  rules, with `Authorization: Bearer <admin_token>` and no token in the URL; it writes nothing to
+  stdout, deploys nothing, and makes no Cloudflare request
+- `create` without `--subscribe` exits with an error, without a request
+- `create` with an existing name (409) exits 1, telling the user to use update
+- `update` reads `GET /admin/inboxes/{inbox}`, then writes it back with `expected_revision` set to
+  the revision it read and only the subscribe rules replaced: `retention_seconds` and `schedules`
+  (with `data`) are kept
+- `update` with a nonexistent name (404) exits 1, telling the user to use create, and writes nothing
+- `update` whose write gets 409 exits 1 telling the user to re-run
+- `delete` sends `DELETE /admin/inboxes/{inbox}` and tells the user that remaining events will be
+  cleared by retention
+- `delete` with a nonexistent name (404) exits 1
+- `--no-deploy` is rejected as an unknown option, before any request
+- An invalid `--subscribe` format (no source, invalid pattern) exits with an error without any
+  request
+- Each command on a profile without `admin_token` exits 1 pointing to `pulse setup`, without a
+  request
+- Against a Worker that predates inbox definitions (401, then a status without
+  `inbox_definitions`), exits 1 telling the user to run `pulse deploy`
+- Deleting the inbox that holds the instance's last schedule removes the Cron Trigger (writes `[]`)
+  with the environment's credential, and says so
+- A write that leaves the schedule count above 0 makes no Cloudflare request, even without a
+  credential
+- A crossing with no Cloudflare credential exits 1 saying the definition is applied and naming
+  `pulse deploy`; the definition is written and the trigger is left as it was, and stdout is empty
+- With the saved method `wrangler`, uses wrangler's token without a prompt and writes nothing to
+  stdout
 
 ## pulse schedule list
 
