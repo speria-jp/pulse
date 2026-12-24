@@ -6,15 +6,19 @@
  *
  * Data isolation between tests: each describe block uses a unique inbox name.
  * consumer-api's createConsumerApiRouter() can override the DO name via the inboxName argument.
+ *
+ * Inboxes are declared in this test file's default inbox's Durable Object, the real
+ * registry the router reads (architecture.md §3.1).
  */
 import { env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { Hono } from "hono";
 import type { InboxDO, DOResult, LeasedEvent } from "./inbox-do.js";
 import { LeasedEventSchema, type Envelope } from "@pulse/shared";
 import { createConsumerApiRouter } from "./consumer-api.js";
 import { consumerAuthMiddleware } from "./consumer-auth.js";
 import { createErrorHandler } from "./error-handler.js";
+import { ROUTING_CACHE_TTL_MS, resetRoutingCache } from "./routing.js";
 
 // ---
 // Test app construction helpers
@@ -23,51 +27,59 @@ import { createErrorHandler } from "./error-handler.js";
 type Bindings = {
   INBOX: DurableObjectNamespace<InboxDO>;
   CONSUMER_CREDENTIAL: string;
-  ROUTING_CONFIG?: string;
 };
 
 const TEST_CREDENTIAL = "test-credential-secret";
 
-/** A routing config that declares exactly these inboxes (subscription is irrelevant here). */
-const makeRoutingConfig = (inboxes: string[]): string =>
-  JSON.stringify({
-    inboxes: Object.fromEntries(
-      inboxes.map((name) => [name, { subscribe: [{ source: "github", event_types: ["*"] }] }]),
-    ),
-  });
+const controlStub = (): DurableObjectStub<InboxDO> =>
+  env.INBOX.get(env.INBOX.idFromName("default"));
 
-const makeBindings = (inboxes: string[]): Bindings => ({
-  INBOX: env.INBOX,
-  CONSUMER_CREDENTIAL: TEST_CREDENTIAL,
-  ROUTING_CONFIG: makeRoutingConfig(inboxes),
-});
+const declared = new Set<string>();
+
+/**
+ * Declares inboxes in the default inbox's Durable Object, once each. `default` is
+ * already declared there (initialized from the Worker's binding), so its put is a
+ * conflict that changes nothing.
+ */
+const declareInboxes = async (names: string[]): Promise<void> => {
+  for (const name of names) {
+    if (declared.has(name)) continue;
+    await controlStub().putInboxDefinition(name, null, { subscribe: [] });
+    declared.add(name);
+  }
+};
 
 /** A hono app plus the bindings it should run with, so tests never pair them wrongly. */
-type TestApp = Hono<{ Bindings: Bindings }> & { bindings: Bindings };
+type TestApp = Hono<{ Bindings: Bindings }> & { bindings: Bindings; inboxes: string[] };
 
 /**
  * Creates a hono app for testing.
  * Combines the auth middleware and the consumer-api router.
  * Specifying inboxName isolates data between tests.
  *
- * The app carries the bindings that declare its inboxes: the consumer API answers 404
- * for any name the deployed routing config does not list (api.md §3), so a test inbox
- * has to be declared to be reachable. `extraInboxes` covers the ones a test addresses
- * through `?inbox=` rather than as the router default.
+ * The consumer API answers 404 for any name the inbox definitions do not declare
+ * (api.md §3), so the app's inboxes are declared before its first request.
+ * `extraInboxes` covers the ones a test addresses through `?inbox=` rather than as the
+ * router default.
  */
-const buildApp = (inboxName: string, extraInboxes: string[] = []): TestApp => {
+const buildApp = (
+  inboxName: string,
+  extraInboxes: string[] = [],
+  options: Parameters<typeof createConsumerApiRouter>[1] = {},
+): TestApp => {
   const app = new Hono<{ Bindings: Bindings }>() as TestApp;
   app.onError(createErrorHandler<{ Bindings: Bindings }>());
   app.use("*", consumerAuthMiddleware());
-  app.route("/", createConsumerApiRouter(inboxName));
-  app.bindings = makeBindings([inboxName, ...extraInboxes]);
+  app.route("/", createConsumerApiRouter(inboxName, options));
+  app.bindings = { INBOX: env.INBOX, CONSUMER_CREDENTIAL: TEST_CREDENTIAL };
+  app.inboxes = [inboxName, ...extraInboxes];
   return app;
 };
 
 /**
- * Sends a request with the auth header.
+ * Sends a request with the auth header, after declaring the app's inboxes.
  */
-const authedFetch = (
+const authedFetch = async (
   app: TestApp,
   method: string,
   path: string,
@@ -80,6 +92,7 @@ const authedFetch = (
   if (options?.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
+  await declareInboxes(app.inboxes);
   return app.request(
     path,
     {
@@ -719,17 +732,17 @@ describe("inbox selection (?inbox=)", () => {
 });
 
 // ---
-// The deployed routing config is the registry of inbox names (api.md §3).
+// The inbox definitions are the registry of inbox names (api.md §3).
 //
 // A Durable Object is addressed by name and addressing one creates it, so a typo used
 // to mint an empty DO and answer 200 [] forever — a name nothing writes to is
 // indistinguishable from an inbox that is merely quiet.
 // ---
 
-describe("inbox registry (deployed routing config)", () => {
+describe("inbox registry (inbox definitions)", () => {
   const app = buildApp("registry-known");
 
-  it("returns 404 not_found for a well-formed name the routing config does not declare", async () => {
+  it("returns 404 not_found for a well-formed name the definitions do not declare", async () => {
     const res = await authedFetch(app, "GET", "/events?inbox=registry-typo");
     expect(res.status).toBe(404);
     const body = (await res.json()) as { code: string };
@@ -777,22 +790,82 @@ describe("inbox registry (deployed routing config)", () => {
       expect(((await res.json()) as { code: string }).code, path).toBe("not_found");
     }
   });
+});
 
-  // With no config deployed, ingress routes everything to `default`, so that is the
-  // only inbox a consumer can address (architecture.md §3.1)
-  describe("with no routing config deployed", () => {
-    const bare = buildApp("default");
-    bare.bindings = { INBOX: env.INBOX, CONSUMER_CREDENTIAL: TEST_CREDENTIAL };
+// ---
+// The isolate's cache of the inbox definitions (architecture.md §3.1): 60 seconds for a
+// declared inbox, and a re-check with the Durable Object before every 404.
+// ---
 
-    it("accepts the default inbox", async () => {
-      expect((await authedFetch(bare, "GET", "/events?inbox=default")).status).toBe(200);
-      expect((await authedFetch(bare, "GET", "/events")).status).toBe(200);
-    });
+/** The real namespace, counting the router's `getRouting` calls to the default DO. */
+const countingBindings = (): { bindings: Bindings; calls: Array<number | null> } => {
+  const calls: Array<number | null> = [];
+  const defaultId = env.INBOX.idFromName("default");
+  const namespace = {
+    idFromName: (name: string) => env.INBOX.idFromName(name),
+    get: (id: DurableObjectId) =>
+      id.equals(defaultId)
+        ? {
+            getRouting: async (knownRevision: number | null) => {
+              calls.push(knownRevision);
+              return controlStub().getRouting(knownRevision);
+            },
+          }
+        : env.INBOX.get(id),
+  } as unknown as DurableObjectNamespace<InboxDO>;
+  return { bindings: { INBOX: namespace, CONSUMER_CREDENTIAL: TEST_CREDENTIAL }, calls };
+};
 
-    it("returns 404 for every other name", async () => {
-      const res = await authedFetch(bare, "GET", "/events?inbox=registry-known");
-      expect(res.status).toBe(404);
-    });
+describe("inbox registry cache", () => {
+  const T0 = 1_000_000;
+  let clock = T0;
+
+  const buildCachedApp = (inboxName: string) => {
+    const app = buildApp(inboxName, [], { now: () => clock });
+    const { bindings, calls } = countingBindings();
+    app.bindings = bindings;
+    return { app, calls };
+  };
+
+  beforeEach(() => {
+    resetRoutingCache();
+    clock = T0;
+  });
+
+  it("accepts an inbox declared after the cache was filled, on the next request", async () => {
+    const { app } = buildCachedApp("cache-first");
+    expect((await authedFetch(app, "GET", "/events")).status).toBe(200);
+
+    await controlStub().putInboxDefinition("cache-added", null, { subscribe: [] });
+    clock += 1;
+
+    expect((await authedFetch(app, "GET", "/events?inbox=cache-added")).status).toBe(200);
+  });
+
+  it("answers a declared inbox from the cache for 60 seconds, then asks again", async () => {
+    const { app, calls } = buildCachedApp("cache-ttl");
+
+    expect((await authedFetch(app, "GET", "/events")).status).toBe(200);
+    clock += ROUTING_CACHE_TTL_MS - 1;
+    expect((await authedFetch(app, "GET", "/events")).status).toBe(200);
+    expect(calls).toEqual([null]);
+
+    clock += 1;
+    expect((await authedFetch(app, "GET", "/events")).status).toBe(200);
+    const { revision } = await controlStub().getRouting(null);
+    expect(calls).toEqual([null, revision]);
+  });
+
+  it("keeps accepting a deleted inbox until the cache expires, then returns 404", async () => {
+    const { app } = buildCachedApp("cache-deleted");
+    expect((await authedFetch(app, "GET", "/events")).status).toBe(200);
+
+    expect((await controlStub().deleteInboxDefinition("cache-deleted")).ok).toBe(true);
+    clock += ROUTING_CACHE_TTL_MS - 1;
+    expect((await authedFetch(app, "GET", "/events")).status).toBe(200);
+
+    clock += 1;
+    expect((await authedFetch(app, "GET", "/events")).status).toBe(404);
   });
 });
 
@@ -875,14 +948,26 @@ describe("consumer RPC surface", () => {
     "verifyAdminSession",
     "clearAdminSession",
     "getEncryptedWebhookSecret",
+    "getIngressContext",
+    "getInboxDefinition",
+    "listInboxDefinitions",
+    "putInboxDefinition",
+    "deleteInboxDefinition",
   ] as const;
 
   const notFound = { ok: false as const, error: { code: "not_found", message: "not found" } };
 
-  /** Answers the event RPC methods; throws on any other property access. */
+  // Read-only and secret-free: how the router learns which inboxes are declared
+  const DEFINITIONS_RPC = "getRouting";
+
+  /** Answers the event RPC methods and getRouting; throws on any other property access. */
   const buildSurfaceProbe = () => {
     const touched = new Set<string>();
     const impl: Record<string, () => unknown> = {
+      [DEFINITIONS_RPC]: () => ({
+        revision: 1,
+        config: JSON.stringify({ inboxes: { "surface-probe": { subscribe: [] } } }),
+      }),
       listAvailable: () => [],
       peek: () => [],
       getEvent: () => null,
@@ -915,7 +1000,6 @@ describe("consumer RPC surface", () => {
         get: () => stub,
       } as unknown as DurableObjectNamespace<InboxDO>,
       CONSUMER_CREDENTIAL: TEST_CREDENTIAL,
-      ROUTING_CONFIG: makeRoutingConfig(["surface-probe"]),
     };
 
     const app = buildApp("surface-probe");
@@ -923,7 +1007,8 @@ describe("consumer RPC surface", () => {
     return { app, touched, stub: stub as Record<string, unknown> };
   };
 
-  it("touches only the event RPC methods across every route", async () => {
+  it("touches only the event RPC methods and getRouting across every route", async () => {
+    resetRoutingCache();
     const { app, touched } = buildSurfaceProbe();
 
     const routes: Array<{
@@ -946,7 +1031,7 @@ describe("consumer RPC surface", () => {
       expect(res.status, path).not.toBe(500);
     }
 
-    expect([...touched].toSorted()).toEqual([...EVENT_RPC].toSorted());
+    expect([...touched].toSorted()).toEqual([...EVENT_RPC, DEFINITIONS_RPC].toSorted());
   });
 
   it("does not dispatch a method name taken from the request", async () => {

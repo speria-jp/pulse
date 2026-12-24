@@ -63,16 +63,41 @@ export const acceptRoutingSnapshot = (
   return base.config;
 };
 
+/** How long the consumer API trusts a cached "declared" (architecture.md §3.1). */
+export const ROUTING_CACHE_TTL_MS = 60_000;
+
+/**
+ * Whether the inbox definitions declare this inbox, for the consumer API.
+ *
+ * A declared name is answered from the cache for `ROUTING_CACHE_TTL_MS`. An expired
+ * cache, or a name the cache does not declare, is checked with the default DO first:
+ * caching a "no" would refuse an inbox declared a moment ago, and `pulse listen` exits
+ * on 404. So only a deletion waits out the TTL.
+ *
+ * `Object.hasOwn` rather than an index lookup: the names are caller-supplied, and
+ * `inboxes["constructor"]` is truthy on any plain object.
+ */
+export const isDeclaredInbox = async (
+  namespace: DurableObjectNamespace<InboxDO>,
+  name: string,
+  now: number,
+): Promise<boolean> => {
+  const base = held;
+  if (
+    base !== null &&
+    now - base.fetchedAt < ROUTING_CACHE_TTL_MS &&
+    Object.hasOwn(base.config.inboxes, name)
+  ) {
+    return true;
+  }
+  const snapshot = await controlStub(namespace).getRouting(base?.revision ?? null);
+  return Object.hasOwn(acceptRoutingSnapshot(base, snapshot, now).inboxes, name);
+};
+
 /** Forgets what this isolate holds, so that one test's cache does not answer the next. */
 export const resetRoutingCache = (): void => {
   held = null;
 };
-
-/**
- * The inbox every event routes to when no config is deployed (architecture.md §3.1),
- * and consequently the only inbox a consumer may address in that state.
- */
-export const IMPLICIT_INBOX = "default";
 
 // Cached per isolate: the binding is constant for a given Worker version.
 let cached: { raw: string; config: RoutingConfig } | null = null;
@@ -87,17 +112,6 @@ const parseRouting = (raw: string): RoutingConfig => {
     cached = { raw, config: RoutingConfigSchema.parse(JSON.parse(raw)) };
   }
   return cached.config;
-};
-
-/**
- * Whether the deployment declares this inbox.
- *
- * `Object.hasOwn` rather than an index lookup: the names are config-supplied, and
- * `inboxes["constructor"]` is truthy on any plain object.
- */
-export const isDeclaredInbox = (raw: string | undefined, name: string): boolean => {
-  if (!raw) return name === IMPLICIT_INBOX;
-  return Object.hasOwn(parseRouting(raw).inboxes, name);
 };
 
 /** The retention an inbox's alarm applies; the default when no config is deployed. */

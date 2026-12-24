@@ -34,9 +34,11 @@ import { errorResponse } from "./error-status.js";
 type Bindings = {
   INBOX: DurableObjectNamespace<InboxDO>;
   CONSUMER_CREDENTIAL: string;
-  // The same binding ingress routes with. Absent means "no config deployed", which
-  // admits exactly one inbox: `default` (architecture.md §3.1).
-  ROUTING_CONFIG?: string;
+};
+
+type ConsumerApiOptions = {
+  // Injectable clock for the inbox registry cache (architecture.md §3.1).
+  now?: () => number;
 };
 
 /**
@@ -63,8 +65,7 @@ export const INVALID_INBOX_NAME_MESSAGE =
   `inbox must be at most ${INBOX_NAME_MAX_LENGTH} characters of letters, digits, ` +
   `hyphen, or underscore, and start with a letter or digit`;
 
-export const UNKNOWN_INBOX_MESSAGE =
-  "the requested inbox is not in this deployment's routing config";
+export const UNKNOWN_INBOX_MESSAGE = "the requested inbox is not declared in this instance";
 
 /** Turns a ZodError into a message that names fields but never quotes input. */
 const invalidRequestMessage = (error: ZodError): string => {
@@ -142,15 +143,16 @@ type InboxResolution =
  *
  * Neither response echoes the name back; the caller sent it (api.md §1).
  */
-const resolveInboxStub = (
+const resolveInboxStub = async (
   c: { req: { query: (name: string) => string | undefined }; env: Bindings },
   defaultName: string,
-): InboxResolution => {
+  now: number,
+): Promise<InboxResolution> => {
   const name = c.req.query("inbox") ?? defaultName;
   if (!validInboxName(name)) {
     return { ok: false, status: 400, code: "invalid_request", message: INVALID_INBOX_NAME_MESSAGE };
   }
-  if (!isDeclaredInbox(c.env.ROUTING_CONFIG, name)) {
+  if (!(await isDeclaredInbox(c.env.INBOX, name, now))) {
     return { ok: false, status: 404, code: "not_found", message: UNKNOWN_INBOX_MESSAGE };
   }
   return { ok: true, stub: getInboxStub(c.env.INBOX, name) };
@@ -168,7 +170,11 @@ const inboxErrorResponse = (
  *
  * @param inboxName - default DO name when the `inbox` query parameter is absent.
  */
-export const createConsumerApiRouter = (inboxName = "default"): Hono<{ Bindings: Bindings }> => {
+export const createConsumerApiRouter = (
+  inboxName = "default",
+  options: ConsumerApiOptions = {},
+): Hono<{ Bindings: Bindings }> => {
+  const now = options.now ?? (() => Date.now());
   const router = new Hono<{ Bindings: Bindings }>();
 
   // GET /events — listAvailable
@@ -200,7 +206,7 @@ export const createConsumerApiRouter = (inboxName = "default"): Hono<{ Bindings:
       );
     }
 
-    const inbox = resolveInboxStub(c, inboxName);
+    const inbox = await resolveInboxStub(c, inboxName, now());
     if (!inbox.ok) {
       return inboxErrorResponse(c, inbox);
     }
@@ -228,7 +234,7 @@ export const createConsumerApiRouter = (inboxName = "default"): Hono<{ Bindings:
       return c.json({ code: "invalid_request", message: invalidRequestMessage(parsed.error) }, 400);
     }
 
-    const inbox = resolveInboxStub(c, inboxName);
+    const inbox = await resolveInboxStub(c, inboxName, now());
     if (!inbox.ok) {
       return inboxErrorResponse(c, inbox);
     }
@@ -244,7 +250,7 @@ export const createConsumerApiRouter = (inboxName = "default"): Hono<{ Bindings:
   router.get("/events/:id", async (c) => {
     const eventId = c.req.param("id");
 
-    const inbox = resolveInboxStub(c, inboxName);
+    const inbox = await resolveInboxStub(c, inboxName, now());
     if (!inbox.ok) {
       return inboxErrorResponse(c, inbox);
     }
@@ -266,7 +272,7 @@ export const createConsumerApiRouter = (inboxName = "default"): Hono<{ Bindings:
       return c.json({ code: "invalid_request", message: invalidRequestMessage(parsed.error) }, 400);
     }
 
-    const inbox = resolveInboxStub(c, inboxName);
+    const inbox = await resolveInboxStub(c, inboxName, now());
     if (!inbox.ok) {
       return inboxErrorResponse(c, inbox);
     }
@@ -288,7 +294,7 @@ export const createConsumerApiRouter = (inboxName = "default"): Hono<{ Bindings:
       return c.json({ code: "invalid_request", message: invalidRequestMessage(parsed.error) }, 400);
     }
 
-    const inbox = resolveInboxStub(c, inboxName);
+    const inbox = await resolveInboxStub(c, inboxName, now());
     if (!inbox.ok) {
       return inboxErrorResponse(c, inbox);
     }
@@ -310,7 +316,7 @@ export const createConsumerApiRouter = (inboxName = "default"): Hono<{ Bindings:
       return c.json({ code: "invalid_request", message: "X-Lease-Id header required" }, 400);
     }
 
-    const inbox = resolveInboxStub(c, inboxName);
+    const inbox = await resolveInboxStub(c, inboxName, now());
     if (!inbox.ok) {
       return inboxErrorResponse(c, inbox);
     }
@@ -335,7 +341,7 @@ export const createConsumerApiRouter = (inboxName = "default"): Hono<{ Bindings:
       return c.json({ code: "invalid_request", message: invalidRequestMessage(parsed.error) }, 400);
     }
 
-    const inbox = resolveInboxStub(c, inboxName);
+    const inbox = await resolveInboxStub(c, inboxName, now());
     if (!inbox.ok) {
       return inboxErrorResponse(c, inbox);
     }

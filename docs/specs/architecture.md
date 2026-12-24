@@ -327,7 +327,7 @@ separate event marked `trigger: "manual"` and does not affect the cron firings.
   dead_lettered`.
 - Each consumer API operation selects the target inbox via the `inbox` query parameter
   (defaults to `default` if omitted). A malformed name yields `invalid_request`; a well-formed
-  name the deployed routing config does not declare yields `not_found` (§3.1).
+  name the inbox definitions do not declare yields `not_found` (§3.1).
 
 ```text
 pending ── claim ─▶ leased ── ack ──▶ completed

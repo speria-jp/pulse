@@ -96,13 +96,15 @@ Common to all endpoints:
   `[a-zA-Z0-9][a-zA-Z0-9_-]*` and be at most 64 characters, an invalid name returns 400). The same
   constraint is the key type of the routing config, so a name that ingress can write to is always a
   name a consumer can read from
-- A well-formed name that the **deployed routing config does not declare** returns 404
+- A well-formed name that the **instance's inbox definitions do not declare** returns 404
   `not_found`. A Durable Object is addressed by name and addressing one creates it, so without
   this check a typo (`?inbox=securty-alerts`) minted an empty Durable Object and answered every
   poll with `200 []` — indistinguishable from the inbox the operator meant simply being quiet.
-  The rejected name is not echoed back (§1). When no routing config is deployed the only accepted
-  name is `default`, which is exactly what ingress routes to in that case
-  (`architecture.md` §3.1)
+  The rejected name is not echoed back (§1)
+- The Worker reads the definitions from the `default` inbox's Durable Object and caches them per
+  isolate for 60 seconds. A name the cache does not declare is checked with the Durable Object
+  before the 404, so an inbox is reachable as soon as it is declared; a deleted inbox can stay
+  reachable for up to 60 seconds (`architecture.md` §3.1)
 - The normative source for event types (`AvailableEvent` / `LeasedEvent` / `PeekEvent`) is
   `packages/shared/src/inbox-store.ts`. The notification and listing endpoints do not include the
   payload; only claim / claim-next return the payload

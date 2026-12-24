@@ -118,12 +118,16 @@ The credential is generated automatically during `pulse setup` and written to bo
 secret and the local configuration file. The credential
 is sent only via the Authorization header, never in the URL.
 
-The control-plane RPC methods (App credential storage, webhook secrets, admin sessions) live on
-the same Durable Object class the consumer router takes a stub for, and the caller chooses which
-inbox that stub addresses. What separates the two planes is therefore not object identity but the
-router's **fixed RPC surface**: it calls seven named methods and performs no dynamic dispatch. A
-test asserts that surface directly, because the invariant is one convenience handler away from
-being lost, and nothing about the class layout would flag it.
+The control-plane RPC methods (App credential storage, webhook secrets, admin sessions, inbox
+definitions) live on the same Durable Object class the consumer router takes a stub for, and the
+caller chooses which inbox that stub addresses. What separates the two planes is therefore not
+object identity but the router's **fixed RPC surface**: it calls seven named event methods, plus
+`getRouting` on the `default` inbox's Durable Object to check that an inbox is declared — a
+read-only method that returns no secret — and it performs no dynamic dispatch. A test asserts that
+surface directly, because the invariant is one convenience handler away from being lost, and
+nothing about the class layout would flag it. The inbox definition methods also throw in any
+Durable Object but the `default` inbox's (`architecture.md` §3.1), which that test cannot catch:
+it gives every inbox name the same stub.
 
 ## 5. Protecting admin operations (admin API) and setup
 

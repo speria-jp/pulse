@@ -17,11 +17,15 @@ Scope: the consumer API used by the CLI (hono routing + authentication). Layer: 
 - An invalid inbox name (containing disallowed characters) returns 400 `invalid_request`
 - A name longer than 64 characters is rejected with 400 (an unbounded name would mint a Durable
   Object per request)
-- A well-formed name absent from the deployed routing config returns 404 `not_found` — not
-  `200 []`, which is what a typo used to look like
-- A name the routing config declares is accepted even when that inbox holds no events
+- A well-formed name absent from the inbox definitions returns 404 `not_found` — not `200 []`,
+  which is what a typo used to look like
+- A name the definitions declare is accepted even when that inbox holds no events
   (the 404 must mean "no such inbox", never "no events yet")
-- With no routing config deployed, `default` is accepted and every other name returns 404
+- An inbox declared after the isolate cached the definitions is accepted on the very next request:
+  a name the cache does not declare is checked with the Durable Object before a 404
+- Within 60 seconds of the last read, a declared inbox is accepted without a Durable Object call;
+  after that the next request asks again, naming the revision it holds
+- A deleted inbox is still accepted while the cache is fresh, and returns 404 once it has expired
 - The 404 body does not contain the rejected name (`api.md` §1)
 - The check covers every consumer endpoint, not just the polling ones — claim / ack / retry
   against an undeclared inbox return 404 as well
@@ -31,8 +35,8 @@ Scope: the consumer API used by the CLI (hono routing + authentication). Layer: 
 The control-plane methods share a Durable Object class with the event methods, and the consumer
 picks which inbox the stub addresses, so the separation rests on the router calling fixed names.
 
-- Driving every consumer route touches only the seven event RPC methods; any other property
-  access on the stub fails the test
+- Driving every consumer route touches only the seven event RPC methods and `getRouting`; any
+  other property access on the stub fails the test
 - No route dispatches a method name derived from the request (path, query, header, or body)
 
 ## listAvailable (long poll)
