@@ -338,6 +338,24 @@ write definitions run with the schedule counts the admin API returns (`cli.md` Â
 - The `--inbox <name>` global option selects the target inbox and passes it to the
   API as the `inbox` query parameter (shared by consumer commands such as listen / peek)
 
+## pulse inbox usage
+
+- `pulse inbox --help` (and `-h` after a subcommand) prints a usage that lists `show`, to stderr,
+  and exits 0, with no profile configured
+- `pulse inbox` without a subcommand, or with an unknown one, prints the usage and exits 1
+
+## pulse inbox show
+
+The Worker (`/admin/inboxes`) is mocked.
+
+- Writes the deployed definition to stdout as the display, keys in the display's order whatever
+  order the Worker sent them in, after `GET /admin/inboxes/{inbox}` with
+  `Authorization: Bearer <admin_token>` and no token in the URL
+- An undeclared inbox (404) exits 1 saying it is not declared, with nothing on stdout
+- A missing, extra or malformed inbox name exits 1 without a request
+- A profile without `admin_token` exits 1 pointing to `pulse setup`, without a request
+- Against a Worker that predates inbox definitions, exits 1 telling the user to run `pulse deploy`
+
 ## pulse inbox create / update / delete
 
 The Worker (`/admin/inboxes`) and the Cloudflare API are mocked.

@@ -1,6 +1,6 @@
 /**
- * pulse inbox — inbox views (list / peek) and management (create / update / delete).
- * See docs/specs/cli.md §4.
+ * pulse inbox — inbox views (list / peek), management (create / update / delete), and
+ * definition files (show, in inbox-apply.ts). See docs/specs/cli.md §4.
  *
  * An inbox exists by having a definition in the deployed Worker (architecture.md §3.1).
  * The management commands write one inbox's definition through the admin API, and
@@ -15,36 +15,83 @@ import {
   type SubscribeRule,
 } from "@pulse/shared";
 import { adminClientFor, type AdminClient } from "../admin-api.js";
-import type { ApiClient } from "../api-client.js";
+import { createApiClient, type ApiClient } from "../api-client.js";
 import { cronTriggerNote } from "../cloudflare.js";
-import type { Config } from "../config.js";
+import { loadConfig, type Config } from "../config.js";
 import { convergeCronTriggerAfterWrite, type ScheduleCounts } from "../cron-trigger.js";
+import { inboxShow } from "./inbox-apply.js";
 
 // INBOX_NAME_PATTERN comes from @pulse/shared, the same definition the routing
 // schema and the worker's consumer API use.
 
+const INBOX_USAGE = `Usage: pulse inbox <subcommand>
+
+Subcommands:
+  list                    Every deployed inbox, with its rules and event counts
+  peek [--max N]          Look at the inbox's events without leasing them
+  create <inbox> --subscribe <source>:<pattern> ...
+                          Declare an inbox with these subscribe rules
+  update <inbox> --subscribe <source>:<pattern> ...
+                          Replace an inbox's subscribe rules, keeping the rest
+  delete <inbox>          Delete an inbox's definition (stored events expire)
+  show <inbox>            Print the deployed definition, as a definition file
+
+The definitions are stored in the Worker and written through the admin API (uses
+the profile's admin token).
+`;
+
+/**
+ * Help and an unknown subcommand need no profile; show / diff / apply load it
+ * themselves (cli.md §4.5).
+ */
 export const inboxCommand = async (
-  api: ApiClient,
-  config: Config,
   args: string[],
+  inboxOverride: string | undefined,
 ): Promise<void> => {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stderr.write(INBOX_USAGE);
+    return;
+  }
+
   const subcommand = args[0];
   const rest = args.slice(1);
+
+  switch (subcommand) {
+    case "show":
+      return inboxShow(rest);
+    case "list":
+    case "peek":
+    case "create":
+    case "update":
+    case "delete":
+      return withProfile(subcommand, rest, inboxOverride);
+    default:
+      process.stderr.write(INBOX_USAGE);
+      process.exit(1);
+  }
+};
+
+const withProfile = async (
+  subcommand: "list" | "peek" | "create" | "update" | "delete",
+  args: string[],
+  inboxOverride: string | undefined,
+): Promise<void> => {
+  const config = await loadConfig();
+  // The global --inbox option targets the consumer API (cli.md §4.3)
+  if (inboxOverride !== undefined) config.inbox = inboxOverride;
+  const api = createApiClient(config);
 
   switch (subcommand) {
     case "list":
       return inboxList(api, config);
     case "peek":
-      return inboxPeek(api, rest);
+      return inboxPeek(api, args);
     case "create":
-      return inboxCreate(config, rest);
+      return inboxCreate(config, args);
     case "update":
-      return inboxUpdate(config, rest);
+      return inboxUpdate(config, args);
     case "delete":
-      return inboxDelete(config, rest);
-    default:
-      process.stderr.write("usage: pulse inbox <list|peek|create|update|delete> [options]\n");
-      process.exit(1);
+      return inboxDelete(config, args);
   }
 };
 

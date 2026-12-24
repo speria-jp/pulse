@@ -26,7 +26,7 @@ Commands:
   ack         Report successful processing
   retry       Report a retryable failure
   event show  Show event details
-  inbox       Show inbox info
+  inbox       Inspect and manage inboxes and their definitions
   schedule    List schedules, or fire one now
   run         lease → run command → ack/retry
   next        Wait for and fetch one event
@@ -121,7 +121,13 @@ const main = async (): Promise<void> => {
     return scheduleCommand(args.slice(1));
   }
 
-  // Commands other than setup / deploy / connect / profile / schedule need the config file for the API client
+  // Loads the profile itself: `pulse inbox --help` and `show` / `diff` / `apply` must
+  // run before it is read (cli.md §4.5)
+  if (command === "inbox") {
+    return inboxCommand(args.slice(1), inboxOverride);
+  }
+
+  // Commands other than setup / deploy / connect / profile / schedule / inbox need the config file for the API client
   const config = await loadConfig();
   if (inboxOverride !== undefined) {
     config.inbox = inboxOverride;
@@ -140,8 +146,6 @@ const main = async (): Promise<void> => {
       return retryCommand(api, rest);
     case "event":
       return eventShowCommand(api, rest);
-    case "inbox":
-      return inboxCommand(api, config, rest);
     case "run":
       return runCommand(api, config, rest);
     case "next":

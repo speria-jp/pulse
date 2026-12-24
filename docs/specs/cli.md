@@ -394,7 +394,7 @@ accepts responsibility for the event.
 ## 4. Inbox operations
 
 Inbox definitions live in the deployed Worker (`architecture.md` §3.1). The commands in this
-section that read or write them — `pulse inbox list`, `create`, `update` and `delete`, and
+section that read or write them — `pulse inbox list`, `create`, `update`, `delete` and `show`, and
 `pulse schedule list` and `trigger` — call the admin API (`api.md` §4) with
 `Authorization: Bearer <admin_token>`:
 
@@ -442,6 +442,10 @@ A comparison is a unified diff of two such displays, line by line, with three li
 Several inboxes are compared one at a time in ascending name order, an inbox whose definitions are
 equal is left out, and an inbox present on one side only is shown whole as added or removed,
 against `/dev/null`.
+
+`pulse inbox --help` (or `-h` anywhere after `inbox`) prints the usage, which lists every
+subcommand, to stderr and exits 0; a missing or unknown subcommand prints it and exits 1. Neither
+needs a profile.
 
 ### 4.1 Reference
 
@@ -629,6 +633,21 @@ The display (§4, "Displaying a definition") is a valid file. `pulse inbox show 
 writes a file that `pulse inbox apply -f <file>` applies with no change, which is how an inbox
 declared earlier — with `pulse inbox create`, or migrated from a profile's `routing` — moves into a
 consumer's repository.
+
+The global `--inbox` option (§4.3) does not apply to these commands: the inbox is the argument of
+`show`, and the file's `inbox` for `diff` and `apply`.
+
+#### pulse inbox show
+
+```console
+pulse inbox show <inbox>
+```
+
+- Reads the inbox's deployed definition (`GET /admin/inboxes/{inbox}`) and writes it to stdout as
+  the display (§4), which is a definition file
+- An inbox the deployed definitions do not declare (404) exits 1 saying so, with nothing on stdout
+- The inbox name is required and is checked against the inbox name rule before any request; a
+  missing, extra or malformed argument, or an unknown option, exits 1
 
 ---
 
