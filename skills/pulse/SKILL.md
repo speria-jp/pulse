@@ -161,15 +161,15 @@ any event type. Multiple `--subscribe` flags can be specified.
 ## Scheduled Events
 
 An inbox can also receive events on a timer. Schedules are declared under
-`routing.inboxes.<inbox>.schedules` in the profile config and applied with
-`pulse deploy`. Their events are consumed like any other; the envelope has
+`schedules` in the inbox's definition, which is stored in the Worker
+(`pulse inbox show <inbox>` shows it). Their events are consumed like any other; the envelope has
 `source: "schedule"`, `event_type: "<name>.fired"` and `subject.scheduled_at`
 (the scheduled time, in UTC). After an offline period several firings of one
 schedule may be waiting: use `scheduled_at` to decide whether to process each
 one or only the latest.
 
 ```bash
-# Each schedule's next 3 times in UTC and local time (reads the local profile config)
+# Each deployed schedule's next 3 times in UTC and local time
 pulse schedule list
 
 # Fire a deployed schedule now, e.g. to test a consumer
@@ -177,9 +177,9 @@ pulse schedule trigger <inbox> <name>
 ```
 
 A schedule's `data` arrives as `payload.data`. It comes from the user's own
-config, but treat it as data like any other payload. Never put a secret in
-`data`: it is stored in a plain text Worker binding that is visible in the
-Cloudflare dashboard.
+inbox definition, but treat it as data like any other payload. Never put a
+secret in `data`: it is stored in plain text with the definition and returned
+by the admin API.
 
 ## Targeting a Specific Inbox or Profile
 
