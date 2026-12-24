@@ -178,6 +178,21 @@ Layer: cli (unit). The display and the diff of `cli.md` §4 ("Displaying a defin
 - Comparing sets of definitions diffs each inbox that differs in ascending name order, leaves out
   equal ones, and shows an inbox on one side only against `/dev/null`
 
+## Cloudflare authentication (non-interactive)
+
+Layer: cli (unit. A temp HOME holds the wrangler config, and `PULSE_WRANGLER_BIN` makes the refresh
+fail). The auth of the commands that write inbox definitions (`cli.md` §1.1).
+
+- With the saved method `wrangler` and a saved account, uses wrangler's token
+- When that token cannot be refreshed, says so on stderr and falls back to `CLOUDFLARE_API_TOKEN`
+  with the saved account
+- With the saved method `env`, uses `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID` over the
+  saved account
+- With no saved method, uses the environment
+- With no wrangler login and no token, or a token but no account anywhere, fails naming
+  `CLOUDFLARE_API_TOKEN`, without prompting even when stdin is a TTY
+- Writes nothing to stdout, including the wrangler refresh's diagnostics
+
 ## Config and profiles
 
 - Reads the config of the profile specified with `--profile <name>`

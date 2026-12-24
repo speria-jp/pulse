@@ -29,24 +29,19 @@ import {
   waitForDeployPropagation,
   fetchGithubStatus,
 } from "../cloudflare.js";
+import type { AuthMethod, ResolvedAuth, SavedAuth } from "../cloudflare-auth.js";
 import { intro, outro, note, log, spinner, select, password } from "../prompts.js";
 
 const generateSecret = (): string => randomBytes(32).toString("hex");
 
 // --- Auth resolution ---
 
-type AuthMethod = "wrangler" | "env";
-
-type ResolvedAuth = { apiToken: string; accountId: string; method: AuthMethod };
-
 /**
  * Resolve Cloudflare auth.
  * If the profile has a saved auth method, use it without re-prompting (already consented on first run).
+ * Prompts on a TTY otherwise; commands that must not prompt use `resolveAuthNonInteractive`.
  */
-export const resolveAuth = async (saved: {
-  method?: AuthMethod | undefined;
-  accountId?: string | undefined;
-}): Promise<ResolvedAuth> => {
+export const resolveAuth = async (saved: SavedAuth): Promise<ResolvedAuth> => {
   const envToken = process.env["CLOUDFLARE_API_TOKEN"];
   const envAccount = process.env["CLOUDFLARE_ACCOUNT_ID"];
 

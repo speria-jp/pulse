@@ -98,6 +98,13 @@ currently published, unpinned and unverified, into a process that is at that mom
 Cloudflare credentials — a large blast radius bought for one saved keystroke, since the refresh
 already fails over to "run `wrangler login` and retry, or choose another auth method".
 
+Commands that write inbox definitions (`pulse inbox create` / `update` / `delete`, §4.2) need
+Cloudflare only to converge the Cron Trigger, and they never prompt for it, on a TTY or not: they
+use the saved method (wrangler's login state, refreshed as above, or the environment), then
+`CLOUDFLARE_API_TOKEN` with `CLOUDFLARE_ACCOUNT_ID` or the saved `cloudflare_account_id`. Their
+diagnostics go to stderr only. When neither yields a credential, the Cron Trigger is not converged
+and the command fails as §4.2 describes.
+
 ### Profile selection
 
 The profile is determined by the following precedence:
