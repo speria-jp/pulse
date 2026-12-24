@@ -75,3 +75,33 @@ Scope: the `InboxStore` implementation inside the Inbox Durable Object. Layer: u
 - An enqueue schedules the alarm when none is pending, and a later enqueue leaves the pending
   alarm's scheduled time untouched (a steady arrival rate must not push deletion out forever)
 - After the alarm runs, an inbox with events remaining schedules the next pass
+
+## Inbox definitions (architecture.md §3.1)
+
+Against real Durable Object storage, with the `ROUTING_CONFIG` binding passed in.
+
+- The first read with a binding writes each of its inboxes with revision 1, and the instance
+  revision is 1
+- The first read without a binding writes the implicit default: `default` subscribing to `*` from
+  every source in the adapter registry
+- A binding that does not parse (invalid JSON, or a configuration the schema rejects) initializes
+  nothing and the read throws; a later read with a valid binding initializes
+- After initialization the binding is ignored, also by a fresh store over the same storage
+- A routing read with no known revision, or with one that is not current, returns the revision and
+  the whole routing configuration as JSON; with the current revision it returns the revision only
+- A put with `expected_revision: null` creates the inbox: the instance revision goes up by one and
+  the inbox carries it
+- A put with the inbox's current revision replaces its whole definition at the next instance
+  revision, and the next routing read returns the new configuration
+- A put whose expected revision is not the inbox's — a stale revision, `null` for an existing inbox,
+  a revision for a missing inbox — returns `conflict` and writes nothing
+- The compare-and-swap is per inbox: a write to another inbox does not make a put fail
+- A put of the definition already stored (key order aside) returns `changed: false` with the
+  inbox's revision and writes nothing; the same put with a stale revision returns `conflict`
+- A put that would declare more than 50 schedules across the instance returns `invalid_request`
+  and writes nothing; reaching exactly 50 succeeds
+- Puts and deletes report the instance's schedule count before and after the write
+- A delete removes the inbox and returns the new instance revision; deleting an undeclared inbox
+  returns `not_found`
+- An inherited key (`constructor`) is not a declared inbox
+- A stored definition that does not validate makes the read throw

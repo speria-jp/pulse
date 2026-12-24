@@ -48,7 +48,13 @@ const generateLeaseId = (): string => `lease_${crypto.randomUUID().replace(/-/g,
 
 export type DOResult<T> =
   | { ok: true; value: T }
-  | { ok: false; error: { code: "not_found" | "lease_conflict"; message: string } };
+  | {
+      ok: false;
+      error: {
+        code: "not_found" | "lease_conflict" | "conflict" | "invalid_request";
+        message: string;
+      };
+    };
 
 export type EnqueueResult = {
   event_id: string;

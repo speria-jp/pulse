@@ -6,9 +6,10 @@ import { countSchedules, MAX_SCHEDULES, SCHEDULE_SOURCE, SchedulesSchema } from 
  * Routing (subscription) config schema (architecture.md §3.1).
  *
  * Each inbox declares subscribe rules; an event is copied to every inbox with
- * a matching rule (fan-out) and dropped when no inbox matches. The local
- * profile config is the source of truth; the CLI injects it into the worker
- * as a plain text binding at deploy time.
+ * a matching rule (fan-out) and dropped when no inbox matches. The Worker keeps
+ * one definition per inbox in the default inbox's Durable Object; this schema is
+ * the shape those definitions assemble into, and the shape of the binding they
+ * are initialized from.
  */
 
 // exact ({entity}.{action}), prefix wildcard ({entity}.*), or match-all (*)

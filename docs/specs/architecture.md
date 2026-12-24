@@ -55,11 +55,12 @@ adapters under `packages/sources/{source}` and statically registered in the work
 See `docs/specs/events.md` §5 for the interface and division of responsibilities.
 
 Besides the per-inbox event streams, the instance needs somewhere durable to keep its
-control-plane state: webhook secrets, the stored GitHub App credential, and short-lived setup
-sessions. Rather than introducing a second Durable Object class, the **DO of the `default`
-inbox doubles as that store** — the Worker addresses it by the fixed name `default`. This is
-why the ingress path can be stateless while still verifying signatures: it fetches the secret
-from that DO on each request.
+control-plane state: webhook secrets, the stored GitHub App credential, short-lived setup
+sessions, and the inbox definitions (§3.1). Rather than introducing a second Durable Object class,
+the **DO of the `default` inbox doubles as that store** — the Worker addresses it by the fixed name
+`default`. This is why the ingress path can be stateless while still verifying signatures and
+routing: it fetches the secret, together with the inbox definitions it routes by, from that DO on
+each request.
 
 ---
 
@@ -95,7 +96,9 @@ If centrally shared multi-tenant operation becomes necessary in the future, a pr
 
 Which events go into which inbox is declared via per-inbox subscribe rules. There is no
 separate "subscription filter" configuration; event type filtering is unified into this
-routing.
+routing. Each inbox has a **definition** — its subscribe rules, `retention_seconds` and
+`schedules` — and the definitions of all inboxes together form the instance's routing
+configuration, shown here as a whole:
 
 ```jsonc
 {
@@ -129,10 +132,8 @@ routing.
   Cron Trigger
 - A subscribe rule may not name the source `schedule`: it is reserved for those events, which
   never pass through subscribe rules, so such a rule could never match (`events.md` §8)
-- When no configuration exists, the default is "the `default` inbox subscribes to all events
-  from all sources"
-- The deployed configuration is also the **registry of inbox names**: the consumer API rejects a
-  name it does not declare, so an inbox exists for a reader exactly when ingress would write to
+- The inbox definitions are also the **registry of inbox names**: the consumer API rejects a
+  name they do not declare, so an inbox exists for a reader exactly when ingress would write to
   it (`api.md` §3)
 - Fan-out is **not atomic**, and cannot be: the inboxes are separate Durable Objects with
   separate transactions. The guarantee is that a partial fan-out is visible and repairable —
@@ -142,13 +143,67 @@ routing.
   GitHub nor Sentry redelivers automatically, so an inbox that silently missed an event stays
   missing it
 
-The normative source for this configuration is the local profile config
-(`docs/specs/cli.md` §1.1); `pulse setup` / `pulse deploy` inject it into the Worker as a plain
-text binding. Configuration changes take effect via `pulse deploy`. No dynamic configuration
-API is provided server-side (change frequency is low, so this follows the idempotent model of
-"the profile is normative, deploy converges it"). The choice is deliberately the reversible
-one: a dynamic configuration API can be added later on top of a static binding, whereas
-retiring a dynamic API once instances depend on it is much harder.
+**Where the definitions live.** The normative copy of every inbox definition is in the storage
+of the `default` inbox's Durable Object (§2), one key per inbox, each with a revision:
+
+- The instance has a revision that goes up by one on every write (create, replace, delete). An
+  inbox definition carries the instance revision of its last write, so a write to one inbox never
+  changes another inbox's revision
+- Definitions are read and written one inbox at a time through the admin API (`GET` / `PUT` /
+  `DELETE /admin/inboxes/{inbox}`, `api.md` §4). A write replaces the inbox's whole definition,
+  is validated against the same schema as the configuration above, and keeps the 50-schedule limit
+  (§3.2) across the instance. A `PUT` names the revision it was based on and is refused with
+  `conflict` when that is no longer the inbox's revision (a compare-and-swap). A `PUT` of the
+  definition already stored writes nothing and leaves every revision unchanged
+- What the Durable Object reads back from its own storage is validated before use; a stored
+  definition that does not validate fails the read loudly
+- Only the `default` inbox's Durable Object holds definitions. The methods that read or write
+  them throw in any other inbox's Durable Object, so a caller that addressed the wrong stub fails
+  instead of starting a second, empty registry
+
+**Initialization.** The first read or write of the definitions initializes them, once per
+instance:
+
+1. When the Worker carries a `ROUTING_CONFIG` plain text binding (the routing configuration as
+   JSON, injected at deploy time, §6.1), every inbox in it is written with revision 1
+2. Otherwise the implicit default is written with revision 1: the `default` inbox subscribing to
+   `*` from every source in the adapter registry at that moment. A source adapter added to the
+   Worker afterwards is not subscribed automatically
+3. The instance revision becomes 1
+
+After initialization the binding is never read again. A binding that does not parse initializes
+nothing and fails the read, so ingress and the consumer API answer 500 until it is fixed.
+
+**Reading the definitions.** Every reader asks the `default` inbox's Durable Object, naming the
+revision it already holds:
+
+| Reader | How | Delay before a write takes effect |
+|---|---|---|
+| ingress | in the same Durable Object call that fetches the webhook secret; the definitions are sent only when the isolate does not hold the current revision | none |
+| consumer API (is the inbox declared?) | cached per isolate for 60 seconds; a name the cache does not declare is checked with the Durable Object before answering 404 | none for an added inbox; up to 60 seconds for a deleted one |
+| retention pass (§4.6) | asks for its own inbox's definition on every pass | none |
+| Cron Trigger tick and manual trigger (§3.2) | reads every definition on every tick or call | none |
+
+- An isolate parses a revision once, when it first receives it, as it parsed the binding once
+  before. The ingress call happens before signature verification (`events.md` §5), so an
+  unsigned request costs at most one transfer and parse per isolate and revision, and the Workers
+  Free plan's 10 ms of CPU per invocation is not spent on the definitions again on every request
+- Definitions that cannot be read — the Durable Object call fails, or what it returns does not
+  parse — fail the request loudly (500)
+- The consumer API caches because asking on every request would double its Durable Object
+  requests, which share the Workers Free plan's daily quota with ingress. It re-checks before a
+  404 because `pulse listen` exits on 404 (`cli.md` §3.1): an inbox declared a moment ago must not
+  be refused for up to a minute. Only a caller holding the consumer credential can cause a
+  re-check
+
+**Why a configuration API.** The definitions used to be only a plain text binding injected from
+the local profile, with no server-side configuration API, as the reversible choice: an API could
+be added later on top of a binding. Two needs added it: a consumer repository keeps its own
+inbox's definition and applies it without touching any other inbox, and the definition in effect
+can be read back and compared before a change. Both are per-inbox keys read and written
+atomically, which a Durable Object provides. Rewriting the binding per inbox instead would replace
+the Worker's code with whatever bundle the applying CLI carries, would need a Cloudflare credential
+rather than the admin token, and would silently lose one of two concurrent changes.
 
 ### 3.2 Schedules
 
@@ -554,8 +609,9 @@ Cloudflare button) is not supported.
   and runs only the steps that are needed. Code-only updates are done via `pulse deploy`
   (`docs/specs/cli.md` §2).
 - The routing configuration (§3.1) is also read from the profile config and injected into
-  the same version upload as a plain text binding (it is not a secret). Configuration changes
-  take effect via `pulse deploy`.
+  the same version upload as a plain text binding (it is not a secret). The Worker reads it only
+  to initialize the inbox definitions; after that, definitions change through the admin API
+  (§3.1), and a later deploy's binding is ignored.
 - When any schedule is declared (§3.2), the CLI registers the Worker's single `* * * * *` Cron
   Trigger after the upload, and removes it when none remain. A from-source deployment manages its
   own triggers.
