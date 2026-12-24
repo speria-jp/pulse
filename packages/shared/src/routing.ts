@@ -107,3 +107,23 @@ export const inboxRetentionSeconds = (
   }
   return config.inboxes[name]!.retention_seconds ?? DEFAULTS.retention_seconds;
 };
+
+/** Sorts object keys at every depth, so equal structures serialize identically. */
+const withSortedKeys = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(withSortedKeys);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .toSorted()
+      .map((key) => [key, withSortedKeys((value as Record<string, unknown>)[key])]),
+  );
+};
+
+/**
+ * Whether two parsed inbox definitions are the same (api.md §4): a structural
+ * comparison that ignores object key order and keeps array order. Both sides are
+ * compared as parsed, so an omitted `retention_seconds` is not the same as an explicit
+ * default, while an omitted `subscribe` already reads as `[]`.
+ */
+export const sameInboxDefinition = (a: InboxConfig, b: InboxConfig): boolean =>
+  JSON.stringify(withSortedKeys(a)) === JSON.stringify(withSortedKeys(b));

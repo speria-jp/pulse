@@ -3,7 +3,9 @@ import { DEFAULTS, MIN_RETENTION_SECONDS } from "./constants.js";
 import {
   inboxRetentionSeconds,
   matchesEventType,
+  InboxConfigSchema,
   RoutingConfigSchema,
+  sameInboxDefinition,
   selectInboxes,
 } from "./routing.js";
 
@@ -186,5 +188,40 @@ describe("inboxRetentionSeconds", () => {
 
   it("does not resolve inherited keys", () => {
     expect(inboxRetentionSeconds(config, "constructor")).toBe(DEFAULTS.retention_seconds);
+  });
+});
+
+/** Compares two raw definitions the way the admin API does: both parsed first. */
+const same = (a: unknown, b: unknown): boolean =>
+  sameInboxDefinition(InboxConfigSchema.parse(a), InboxConfigSchema.parse(b));
+
+describe("sameInboxDefinition", () => {
+  it("ignores object key order, at any depth", () => {
+    const a = {
+      retention_seconds: 604800,
+      schedules: { report: { cron: "0 0 * * 1", timezone: "UTC", data: { a: 1, b: { c: 2 } } } },
+    };
+    const b = {
+      schedules: { report: { data: { b: { c: 2 }, a: 1 }, timezone: "UTC", cron: "0 0 * * 1" } },
+      retention_seconds: 604800,
+    };
+    expect(same(a, b)).toBe(true);
+  });
+
+  it("compares array order", () => {
+    const github = { source: "github", event_types: ["push.*", "issues.*"] };
+    const sentry = { source: "sentry", event_types: ["*"] };
+    const swappedTypes = { ...github, event_types: ["issues.*", "push.*"] };
+    expect(same({ subscribe: [github, sentry] }, { subscribe: [github, sentry] })).toBe(true);
+    expect(same({ subscribe: [github, sentry] }, { subscribe: [sentry, github] })).toBe(false);
+    expect(same({ subscribe: [github] }, { subscribe: [swappedTypes] })).toBe(false);
+  });
+
+  it("tells an omitted retention_seconds from an explicit default", () => {
+    expect(same({}, { retention_seconds: 86400 })).toBe(false);
+  });
+
+  it("reads an omitted subscribe as []", () => {
+    expect(same({}, { subscribe: [] })).toBe(true);
   });
 });

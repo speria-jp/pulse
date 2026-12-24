@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { InboxConfigSchema, InboxNameSchema } from "./routing.js";
 
 // --- consumer API error response ---
 
@@ -144,3 +145,85 @@ export const ScheduleTriggerResponseSchema = z
   .strict();
 
 export type ScheduleTriggerResponse = z.infer<typeof ScheduleTriggerResponseSchema>;
+
+// --- admin API: inbox definitions (api.md §4) ---
+
+/**
+ * A revision of the instance's inbox definitions. The instance revision goes up by one
+ * on every write; an inbox's revision is the instance revision of its last write, which
+ * is what a compare-and-swap names (`expected_revision`).
+ */
+const DefinitionRevisionSchema = z.number().int().positive();
+
+/** Schedules declared across every inbox, before or after a write (architecture.md §3.2). */
+const ScheduleCountSchema = z.number().int().nonnegative();
+
+/** One inbox's definition with the revision of its last write, as the default DO stores it. */
+export const InboxDefinitionEntrySchema = z.strictObject({
+  revision: DefinitionRevisionSchema,
+  definition: InboxConfigSchema,
+});
+
+export type InboxDefinitionEntry = z.infer<typeof InboxDefinitionEntrySchema>;
+
+/** `GET /admin/inboxes` */
+export const InboxDefinitionListResponseSchema = z.strictObject({
+  revision: DefinitionRevisionSchema,
+  inboxes: z.record(InboxNameSchema, InboxDefinitionEntrySchema),
+});
+
+export type InboxDefinitionListResponse = z.infer<typeof InboxDefinitionListResponseSchema>;
+
+/** `GET /admin/inboxes/{inbox}` */
+export const InboxDefinitionResponseSchema = z.strictObject({
+  inbox: InboxNameSchema,
+  revision: DefinitionRevisionSchema,
+  definition: InboxConfigSchema,
+});
+
+export type InboxDefinitionResponse = z.infer<typeof InboxDefinitionResponseSchema>;
+
+/**
+ * `PUT /admin/inboxes/{inbox}` body. `expected_revision` is required, and `null` means
+ * "the inbox does not exist yet", so a caller cannot skip the compare-and-swap by
+ * leaving it out.
+ */
+export const PutInboxDefinitionRequestSchema = z.strictObject({
+  expected_revision: DefinitionRevisionSchema.nullable(),
+  definition: InboxConfigSchema,
+});
+
+export type PutInboxDefinitionRequest = z.infer<typeof PutInboxDefinitionRequestSchema>;
+
+/** `PUT /admin/inboxes/{inbox}`. `revision` is the inbox's revision after the call. */
+export const PutInboxDefinitionResponseSchema = z.strictObject({
+  inbox: InboxNameSchema,
+  revision: DefinitionRevisionSchema,
+  changed: z.boolean(),
+  schedule_count_before: ScheduleCountSchema,
+  schedule_count_after: ScheduleCountSchema,
+});
+
+export type PutInboxDefinitionResponse = z.infer<typeof PutInboxDefinitionResponseSchema>;
+
+/** `DELETE /admin/inboxes/{inbox}`. `revision` is the instance revision after the delete. */
+export const DeleteInboxDefinitionResponseSchema = z.strictObject({
+  inbox: InboxNameSchema,
+  revision: DefinitionRevisionSchema,
+  schedule_count_before: ScheduleCountSchema,
+  schedule_count_after: ScheduleCountSchema,
+});
+
+export type DeleteInboxDefinitionResponse = z.infer<typeof DeleteInboxDefinitionResponseSchema>;
+
+/**
+ * `GET /admin/status`. `inbox_definitions` is optional because a Worker that predates
+ * the inbox definition endpoints omits it, and that absence is how the CLI tells such a
+ * Worker apart from an invalid admin token (both answer the new endpoints with 401).
+ */
+export const AdminStatusResponseSchema = z.strictObject({
+  deploy_id: z.string().nullable(),
+  inbox_definitions: z.literal(true).optional(),
+});
+
+export type AdminStatusResponse = z.infer<typeof AdminStatusResponseSchema>;
