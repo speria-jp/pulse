@@ -1,43 +1,49 @@
 /**
- * pulse schedule — the schedules declared in the profile config (list) and firing one
- * now (trigger). See docs/specs/cli.md §4.4.
+ * pulse schedule — the schedules the deployed inbox definitions declare (list) and
+ * firing one now (trigger). See docs/specs/cli.md §4.4.
  *
- * Schedules are edited in config.json and applied with `pulse deploy`
- * (architecture.md §3.2). `list` reads the local profile config; `trigger` goes
- * through the admin API, so it fires what is deployed.
+ * Schedules are part of an inbox's definition, stored in the Worker
+ * (architecture.md §3.2). Both subcommands go through the admin API.
  */
 import { parseArgs } from "node:util";
 import {
-  findSchedule,
   InboxNameSchema,
   nextScheduledTimes,
   ScheduleNameSchema,
-  ScheduleTriggerResponseSchema,
   toScheduleTimestamp,
 } from "@pulse/shared";
 import { z } from "zod";
-import { loadConfig, resolveProfile } from "../config.js";
+import { adminClientFor, type AdminClient } from "../admin-api.js";
+import { loadConfig, resolveProfile, type Config } from "../config.js";
 
 const SCHEDULE_USAGE = `Usage: pulse schedule <subcommand>
 
 Subcommands:
-  list                    List the schedules in the local profile config (not the
-                          deployed one), each with its next 3 times in UTC and in
-                          this machine's time zone
-  trigger <inbox> <name>  Fire a schedule of the deployed config now, as a manual
-                          event (uses the profile's admin token)
+  list                    List the schedules the deployed inbox definitions declare,
+                          each with its next 3 times in UTC and in this machine's
+                          time zone (uses the profile's admin token)
+  trigger <inbox> <name>  Fire a deployed schedule now, as a manual event (uses the
+                          profile's admin token)
 
-Schedules are declared under routing.inboxes.<inbox>.schedules in the profile
-config and applied with \`pulse deploy\`. cron is evaluated in UTC.
+Schedules are declared under "schedules" in an inbox's definition, which is stored
+in the Worker (\`pulse inbox show <inbox>\` shows it). cron is evaluated in UTC.
 
-A schedule's data is stored in a plain text Worker binding that anyone who can
-view the Worker in the Cloudflare dashboard can read: never put a secret in it.
+A schedule's data is stored in plain text with the definition, is returned by the
+admin API, and belongs in a definition file meant to be committed: never put a
+secret in it.
 `;
 
 const NEXT_RUNS = 3;
 
-// A 5xx from the Cloudflare edge is a whole HTML page; as in api-client.ts, quote only the start
-const MAX_ERROR_DETAIL = 200;
+const fail = (message: string): never => {
+  process.stderr.write(`error: ${message}\n`);
+  process.exit(1);
+};
+
+const adminClient = (config: Config): AdminClient => {
+  const client = adminClientFor(config);
+  return client.isErr() ? fail(client.error.message) : client.value;
+};
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
@@ -108,14 +114,22 @@ const scheduleList = async (args: string[]): Promise<void> => {
   // No options and no positionals: anything else is a usage error
   parseArgs({ args, options: {}, strict: true });
 
-  const profileName = await resolveProfile();
-  const config = await loadConfig(profileName);
-  const entries = Object.entries(config.routing?.inboxes ?? {}).flatMap(([inbox, { schedules }]) =>
-    Object.entries(schedules ?? {}).map(([name, schedule]) => ({ inbox, name, schedule })),
-  );
+  const config = await loadConfig(await resolveProfile());
+  const listed = await adminClient(config).listInboxDefinitions();
+  if (listed.isErr()) return fail(listed.error.message);
+
+  const { inboxes } = listed.value;
+  const entries = Object.keys(inboxes)
+    .toSorted()
+    .flatMap((inbox) => {
+      const schedules = inboxes[inbox]!.definition.schedules ?? {};
+      return Object.keys(schedules)
+        .toSorted()
+        .map((name) => ({ inbox, name, schedule: schedules[name]! }));
+    });
 
   if (entries.length === 0) {
-    process.stderr.write(`No schedules are declared in profile '${profileName}'.\n`);
+    process.stderr.write("No schedules are declared in the deployed inbox definitions.\n");
     return;
   }
 
@@ -165,50 +179,22 @@ const scheduleTrigger = async (args: string[]): Promise<void> => {
     process.exit(1);
   }
 
-  const profileName = await resolveProfile();
-  const config = await loadConfig(profileName);
-  if (!config.admin_token) {
-    throw new Error(
-      "This profile has no saved admin token.\n" +
-        `Run \`pulse setup --name ${config.worker_name}\` first.`,
-    );
-  }
+  const config = await loadConfig(await resolveProfile());
+  const triggered = await adminClient(config).triggerSchedule(inbox, name);
 
-  // The admin token goes in the header only, never the URL (security.md §5)
-  const endpoint = config.endpoint.replace(/\/$/, "");
-  const res = await fetch(
-    `${endpoint}/admin/inboxes/${encodeURIComponent(inbox)}/schedules/${encodeURIComponent(name)}/trigger`,
-    { method: "POST", headers: { Authorization: `Bearer ${config.admin_token}` } },
-  );
-
-  // 404 is the one failure a user acts on: the schedule is not deployed (cli.md §4.4).
-  // A Worker that predates the endpoint answers 404 too, and deploying fixes both.
-  if (res.status === 404) {
-    const declaredLocally = findSchedule(config.routing, inbox, name) !== undefined;
-    process.stderr.write(
-      `error: the deployed routing config does not declare schedule '${name}' on inbox '${inbox}'.\n` +
-        (declaredLocally
-          ? "  It is declared in the local profile config: run `pulse deploy` to apply it.\n"
-          : "  It is not declared in the local profile config either (see `pulse schedule list`).\n"),
-    );
-    process.exit(1);
-  }
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(
-      `Failed to trigger the schedule (${res.status}): ${detail.slice(0, MAX_ERROR_DETAIL)}`,
+  // 404 is the one failure a user acts on: the deployed definitions do not declare it
+  // (cli.md §4.4). A Worker that predates the endpoint answers 401, not 404: the admin
+  // client tells that apart from a bad token by reading /admin/status.
+  if (triggered.isErr()) {
+    return fail(
+      triggered.error.code === "not_found"
+        ? `the deployed inbox definitions do not declare schedule '${name}' on inbox '${inbox}'.\n` +
+            `  \`pulse inbox show ${inbox}\` shows the deployed definition.`
+        : `failed to trigger the schedule: ${triggered.error.message}`,
     );
   }
-
-  const parsed = ScheduleTriggerResponseSchema.safeParse(await res.json().catch(() => null));
-  if (!parsed.success) {
-    throw new Error(
-      `Unexpected response from the Worker (${res.status}). ` +
-        "Update the Worker with `pulse deploy`.",
-    );
-  }
-  process.stdout.write(JSON.stringify(parsed.data) + "\n");
+  process.stdout.write(JSON.stringify(triggered.value) + "\n");
   process.stderr.write(
-    `Enqueued a manual firing of '${name}' in inbox '${inbox}' (${parsed.data.event_id})\n`,
+    `Enqueued a manual firing of '${name}' in inbox '${inbox}' (${triggered.value.event_id})\n`,
   );
 };

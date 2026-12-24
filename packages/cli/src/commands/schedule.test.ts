@@ -12,6 +12,9 @@ import {
   type MockServer,
   type TestConfigDir,
 } from "../test/helpers.js";
+import { mockInboxDefinitions, type MockInboxDefinitions } from "../test/mock-inbox-definitions.js";
+
+const ADMIN_TOKEN = "test-admin-token";
 
 // Monday 00:00 UTC, which is Monday 09:00 in Asia/Tokyo
 const NOW = "2026-12-21T00:00:00Z";
@@ -39,13 +42,27 @@ const parseLines = (stdout: string): Array<Record<string, unknown>> =>
     .split("\n")
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 
+const deployed = (
+  initial: Parameters<typeof mockInboxDefinitions>[0]["initial"],
+): MockInboxDefinitions => mockInboxDefinitions({ adminToken: ADMIN_TOKEN, initial });
+
 describe("pulse schedule list", () => {
   let server: MockServer;
   let config: TestConfigDir;
+  let definitions: MockInboxDefinitions;
+  let admin: ((path: string) => MockResponse | null) | undefined;
 
   beforeEach(async () => {
-    server = await startMockServer(() => ({ status: 500, body: { code: "internal" } }));
-    config = await makeConfigDir("test", { ...consumerConfig(server.url), routing: ROUTING });
+    definitions = deployed(ROUTING.inboxes);
+    admin = undefined;
+    server = await startMockServer(
+      (req) =>
+        admin?.(req.path) ?? definitions.handle(req) ?? { status: 500, body: { code: "internal" } },
+    );
+    config = await makeConfigDir("test", {
+      ...consumerConfig(server.url),
+      admin_token: ADMIN_TOKEN,
+    });
   });
 
   afterEach(async () => {
@@ -63,23 +80,11 @@ describe("pulse schedule list", () => {
       },
     });
 
-  it("lists every schedule with its next three times in UTC and in the local zone", async () => {
+  it("lists every deployed schedule, by inbox then name, with its next three times in UTC and locally", async () => {
     const result = await list();
 
     expect(result.code).toBe(0);
     expect(parseLines(result.stdout)).toEqual([
-      {
-        inbox: "routine",
-        schedule: "weekly_report",
-        cron: "0 0 * * 1",
-        timezone: "UTC",
-        local_time_zone: "Asia/Tokyo",
-        next_runs: [
-          { utc: "2026-12-28T00:00:00Z", local: "2026-12-28T09:00:00+09:00", local_weekday: "Mon" },
-          { utc: "2027-01-04T00:00:00Z", local: "2027-01-04T09:00:00+09:00", local_weekday: "Mon" },
-          { utc: "2027-01-11T00:00:00Z", local: "2027-01-11T09:00:00+09:00", local_weekday: "Mon" },
-        ],
-      },
       {
         inbox: "digest",
         schedule: "tuesday_digest",
@@ -92,16 +97,39 @@ describe("pulse schedule list", () => {
           { utc: "2027-01-04T23:00:00Z", local: "2027-01-05T08:00:00+09:00", local_weekday: "Tue" },
         ],
       },
+      {
+        inbox: "routine",
+        schedule: "weekly_report",
+        cron: "0 0 * * 1",
+        timezone: "UTC",
+        local_time_zone: "Asia/Tokyo",
+        next_runs: [
+          { utc: "2026-12-28T00:00:00Z", local: "2026-12-28T09:00:00+09:00", local_weekday: "Mon" },
+          { utc: "2027-01-04T00:00:00Z", local: "2027-01-04T09:00:00+09:00", local_weekday: "Mon" },
+          { utc: "2027-01-11T00:00:00Z", local: "2027-01-11T09:00:00+09:00", local_weekday: "Mon" },
+        ],
+      },
     ]);
   });
 
-  it("shows each local time with the offset in effect at that instant", async () => {
-    await config.cleanup();
-    config = await makeConfigDir("test", {
-      ...consumerConfig(server.url),
-      routing: {
-        inboxes: { daily: { schedules: { noon: { cron: "0 12 * * *", timezone: "UTC" } } } },
+  it("orders schedules within an inbox by name", async () => {
+    definitions = deployed({
+      routine: {
+        schedules: {
+          zeta: { cron: "0 0 * * 1", timezone: "UTC" },
+          alpha: { cron: "0 0 * * 1", timezone: "UTC" },
+        },
       },
+    });
+
+    const result = await list();
+
+    expect(parseLines(result.stdout).map((l) => l["schedule"])).toEqual(["alpha", "zeta"]);
+  });
+
+  it("shows each local time with the offset in effect at that instant", async () => {
+    definitions = deployed({
+      daily: { schedules: { noon: { cron: "0 12 * * *", timezone: "UTC" } } },
     });
 
     // US daylight saving time starts on Sunday 2027-03-14
@@ -131,32 +159,61 @@ describe("pulse schedule list", () => {
     expect(first!.local).toMatch(/\+00:00$/);
   });
 
-  it("reads only the local profile config: no request, and no data in the output", async () => {
+  it("reads GET /admin/inboxes with the admin token, and shows no data", async () => {
     const result = await list();
 
     expect(result.code).toBe(0);
-    expect(server.requests).toHaveLength(0);
+    expect(server.requests.map((r) => r.path)).toEqual(["/admin/inboxes"]);
+    expect(server.requests[0]!.headers.authorization).toBe(`Bearer ${ADMIN_TOKEN}`);
+    expect(server.requests[0]!.url.search).toBe("");
     expect(result.stdout).not.toContain("Summarize");
   });
 
-  it.each([
-    ["no routing", consumerConfig],
-    [
-      "inboxes without schedules",
-      (endpoint: string) => ({
-        ...consumerConfig(endpoint),
-        routing: { inboxes: { plain: { subscribe: [] } } },
-      }),
-    ],
-  ])("prints nothing and exits 0 with %s", async (_label, makeConfig) => {
+  it("ignores the profile's routing", async () => {
+    definitions = deployed({ plain: { subscribe: [] } });
     await config.cleanup();
-    config = await makeConfigDir("test", makeConfig(server.url));
+    config = await makeConfigDir("test", {
+      ...consumerConfig(server.url),
+      admin_token: ADMIN_TOKEN,
+      routing: ROUTING,
+    });
+
+    const result = await list();
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
+  });
+
+  it("prints nothing and exits 0 when no deployed inbox has schedules", async () => {
+    definitions = deployed({ plain: { subscribe: [] } });
 
     const result = await list();
 
     expect(result.code).toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("No schedules");
+  });
+
+  it("exits 1 pointing to pulse setup when the profile has no admin_token", async () => {
+    await config.cleanup();
+    config = await makeConfigDir("test", consumerConfig(server.url));
+
+    const result = await list();
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("pulse setup");
+    expect(server.requests).toHaveLength(0);
+  });
+
+  it("exits 1 telling the user to run pulse deploy on a Worker that predates definitions", async () => {
+    admin = (path) =>
+      path === "/admin/status" ? { body: { deploy_id: "old" } } : { status: 401, body: {} };
+
+    const result = await list();
+
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("pulse deploy");
   });
 
   it.each([
@@ -170,11 +227,12 @@ describe("pulse schedule list", () => {
     expect(result.stderr).toContain("PULSE_SCHEDULE_NOW");
   });
 
-  it("exits non-zero on an extra argument", async () => {
+  it("exits non-zero on an extra argument, before any request", async () => {
     const result = await list({}, ["routine"]);
 
     expect(result.code).not.toBe(0);
     expect(result.stdout).toBe("");
+    expect(server.requests).toHaveLength(0);
   });
 });
 
@@ -202,9 +260,10 @@ describe("pulse schedule help", () => {
       expect(result.stderr).toContain("Usage: pulse schedule");
       expect(result.stderr).toMatch(/^ {2}list {4}/m);
       expect(result.stderr).toMatch(/^ {2}trigger <inbox> <name> {2}/m);
-      expect(result.stderr).toContain("local profile config");
-      expect(result.stderr).toContain("Cloudflare dashboard");
-      expect(result.stderr).toContain("never put a secret in it");
+      expect(result.stderr).toContain("deployed inbox definitions");
+      expect(result.stderr).toContain("admin API");
+      expect(result.stderr).not.toContain("Cloudflare dashboard");
+      expect(result.stderr).toContain("never put a\nsecret in it");
     },
   );
 
@@ -225,7 +284,6 @@ describe("pulse schedule help", () => {
   });
 });
 
-const ADMIN_TOKEN = "test-admin-token";
 const TRIGGER_PATH = "/admin/inboxes/routine/schedules/weekly_report/trigger";
 const TRIGGERED = {
   inbox: "routine",
@@ -245,7 +303,6 @@ describe("pulse schedule trigger", () => {
     config = await makeConfigDir("test", {
       ...consumerConfig(server.url),
       admin_token: ADMIN_TOKEN,
-      routing: ROUTING,
     });
   });
 
@@ -270,39 +327,43 @@ describe("pulse schedule trigger", () => {
     expect(req!.url.search).toBe("");
   });
 
-  it.each([
-    ["a JSON 404", { code: "not_found", message: "unknown inbox or schedule" }],
-    ["a plain-text 404 from a Worker that predates the endpoint", "404 Not Found"],
-  ])("on %s, says the deployed config lacks it and suggests pulse deploy", async (_l, body) => {
-    respond = () => ({ status: 404, body });
+  it("on a 404, says the deployed definitions lack it and points to pulse inbox show", async () => {
+    respond = () => ({ status: 404, body: { code: "not_found", message: "unknown" } });
 
     const result = await trigger(["routine", "weekly_report"]);
 
-    expect(result.code).not.toBe(0);
+    expect(result.code).toBe(1);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("deployed routing config does not declare");
-    expect(result.stderr).toContain("run `pulse deploy`");
+    expect(result.stderr).toContain("deployed inbox definitions do not declare");
+    expect(result.stderr).toContain("`pulse inbox show routine`");
+    expect(result.stderr).not.toContain("profile");
   });
 
-  it("on a 404 for a schedule the local config lacks too, says so", async () => {
-    respond = () => ({ status: 404, body: { code: "not_found", message: "unknown" } });
-
-    const result = await trigger(["routine", "missing"]);
-
-    expect(result.code).not.toBe(0);
-    expect(result.stderr).toContain("deployed routing config does not declare");
-    expect(result.stderr).toContain("not declared in the local profile config either");
-    expect(result.stderr).not.toContain("run `pulse deploy`");
-  });
-
-  it("exits non-zero with the status on a 401", async () => {
+  it("exits 1 with the status on a 401 that /admin/status confirms", async () => {
     respond = () => ({ status: 401, body: { code: "unauthorized", message: "invalid token" } });
 
     const result = await trigger(["routine", "weekly_report"]);
 
-    expect(result.code).not.toBe(0);
+    expect(result.code).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("401");
+    expect(server.requests.map((r) => r.path)).toEqual([TRIGGER_PATH, "/admin/status"]);
+  });
+
+  // An older Worker's admin router does not match the path, which falls through to
+  // consumer auth: 401, not 404
+  it("on a 401 from a Worker that predates inbox definitions, tells the user to run pulse deploy", async () => {
+    server.setHandler((req) =>
+      req.path === "/admin/status"
+        ? { body: { deploy_id: "old" } }
+        : { status: 401, body: { code: "unauthorized", message: "Invalid credential" } },
+    );
+
+    const result = await trigger(["routine", "weekly_report"]);
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("predates inbox definitions");
+    expect(result.stderr).toContain("pulse deploy");
   });
 
   it("quotes only the start of a long 5xx body, as an edge HTML page is long", async () => {
@@ -338,7 +399,6 @@ describe("pulse schedule trigger", () => {
     config = await makeConfigDir("test", {
       ...consumerConfig(`http://127.0.0.1:${port}`),
       admin_token: ADMIN_TOKEN,
-      routing: ROUTING,
     });
 
     const result = await trigger(["routine", "weekly_report"]);
@@ -373,7 +433,7 @@ describe("pulse schedule trigger", () => {
 
   it("exits non-zero pointing to pulse setup when the profile has no admin_token", async () => {
     await config.cleanup();
-    config = await makeConfigDir("test", { ...consumerConfig(server.url), routing: ROUTING });
+    config = await makeConfigDir("test", consumerConfig(server.url));
 
     const result = await trigger(["routine", "weekly_report"]);
 

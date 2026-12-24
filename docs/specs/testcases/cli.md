@@ -320,9 +320,11 @@ The Worker (`/admin/inboxes`) and the Cloudflare API are mocked.
 
 ## pulse schedule list
 
-- Lists every schedule in the local profile config, one line of JSONL per schedule, in config
-  order across inboxes, with `inbox`, `schedule`, `cron`, `timezone`, `local_time_zone` and the
-  next three times; an inbox without schedules contributes nothing
+- Lists every schedule the deployed definitions declare, read with `GET /admin/inboxes`
+  (`Authorization: Bearer <admin_token>`, no token in the URL), one line of JSONL per schedule,
+  inboxes in ascending name order and each inbox's schedules in ascending name order, with
+  `inbox`, `schedule`, `cron`, `timezone`, `local_time_zone` and the next three times; an inbox
+  without schedules contributes nothing
 - Evaluates `cron` in UTC and shows each time in UTC and in the process's zone, with its weekday:
   under `TZ=Asia/Tokyo`, `0 23 * * 1` gives Monday 23:00 UTC and Tuesday 08:00 +09:00
 - The next times are strictly after now (`PULSE_SCHEDULE_NOW`): at Monday 00:00 UTC, `0 0 * * 1`
@@ -332,15 +334,18 @@ The Worker (`/admin/inboxes`) and the Cloudflare API are mocked.
   after it, with `utc` unchanged
 - Under an unknown `TZ`, `local_time_zone` is still a string and local times are shown in UTC
   (`local` ends in `+00:00`)
-- Makes no request to the Worker, and does not show `data`
-- With no `routing`, or with inboxes but no schedules, writes nothing to stdout, notes it on
-  stderr, and exits 0
+- Makes no other request, and does not show `data`
+- Ignores the profile's `routing`: a schedule only the profile declares is not listed
+- With no deployed inbox declaring a schedule, writes nothing to stdout, notes it on stderr, and
+  exits 0
+- A profile without `admin_token` exits 1 pointing to `pulse setup`, without a request
+- Against a Worker that predates inbox definitions, exits 1 telling the user to run `pulse deploy`
 - A `PULSE_SCHEDULE_NOW` that does not parse, or has no `Z` or offset, exits non-zero
-- An extra argument exits non-zero
+- An extra argument exits non-zero, before any request
 - `pulse schedule --help` and `pulse schedule list --help` print the usage to stderr and exit 0,
-  without a profile;
-  the usage says `data` is a plain text binding visible in the Cloudflare dashboard and must not
-  hold a secret, and that `list` reads the local profile config
+  without a profile; the usage says `list` reads the deployed inbox definitions, and that `data` is
+  returned by the admin API and must not hold a secret (it no longer mentions the Cloudflare
+  dashboard)
 - `pulse schedule` with no subcommand, or an unknown one, prints the usage and exits non-zero
 - `pulse --help` lists the `schedule` command
 
@@ -351,11 +356,11 @@ The Worker (`/admin/*`) is mocked.
 - Sends `POST /admin/inboxes/{inbox}/schedules/{name}/trigger` with
   `Authorization: Bearer <admin_token>` and no token in the URL, and writes the 201 response as
   one line of JSON to stdout
-- A 404 exits non-zero saying the deployed config does not declare the schedule; when the local
-  profile config declares it, the message says to run `pulse deploy`, and otherwise it says the
-  local config does not declare it either. A plain-text 404 (a Worker that predates the
-  endpoint) is handled the same way
-- A 401 exits non-zero with the status
+- A 404 exits 1 saying the deployed definitions do not declare the schedule and pointing to
+  `pulse inbox show <inbox>`; the message does not mention the profile
+- A 401 reads `GET /admin/status`; when that is 401 too, exits 1 with the status
+- A 401 from a Worker that predates inbox definitions (a status without `inbox_definitions`) exits 1
+  telling the user to run `pulse deploy`
 - A 5xx with a long body (an HTML page) exits non-zero with the status and quotes only the first
   200 characters of the body
 - A success response that does not match the API's shape exits non-zero and writes nothing to

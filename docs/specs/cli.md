@@ -504,8 +504,9 @@ name would silently address an inbox that nothing writes to.
 
 ### 4.4 Schedules (pulse schedule)
 
-Schedules are declared on inboxes in the profile config (§1.1, `architecture.md` §3.2) and applied
-with `pulse deploy`; no command edits them.
+Schedules are declared under `schedules` in an inbox's definition (`architecture.md` §3.2), which
+lives in the deployed Worker; they are written with the rest of the definition by
+`pulse inbox apply`, and `pulse inbox update` keeps them. `pulse schedule` reads and fires them.
 
 ```console
 pulse schedule list
@@ -516,16 +517,14 @@ The global `--inbox` option (§4.3) does not apply to `pulse schedule`.
 
 `pulse schedule --help` (or `-h` anywhere after `schedule`) prints the usage to stderr and exits 0;
 a missing or unknown subcommand prints it and exits 1. The usage says that a schedule's `data` is
-stored in a plain text Worker binding, readable in the Cloudflare dashboard, and must never hold a
-secret (`security.md` §2.1).
+stored in plain text with the definition, is returned by the admin API, and belongs in a definition
+file meant to be committed, so it must never hold a secret (`security.md` §2.1).
 
 #### pulse schedule list
 
-Lists the schedules in the **local profile config**, not the deployed one, and makes no request: a
-schedule added to config.json is listed before `pulse deploy` applies it, and one removed from it
-is no longer listed although the deployed Worker fires it until the next deploy. One line of JSONL
-per schedule, inboxes and schedules in the config's key order (JavaScript object order, so
-integer-like names come first, ascending):
+Lists the schedules the **deployed** inbox definitions declare, read with `GET /admin/inboxes`
+(§4): what the Worker fires, not anything in the local profile. One line of JSONL per schedule,
+inboxes in ascending name order and each inbox's schedules in ascending name order:
 
 ```json
 {"inbox":"routine","schedule":"weekly_report","cron":"0 0 * * 1","timezone":"UTC","local_time_zone":"Asia/Tokyo","next_runs":[{"utc":"2026-12-28T00:00:00Z","local":"2026-12-28T09:00:00+09:00","local_weekday":"Mon"},{"utc":"2027-01-04T00:00:00Z","local":"2027-01-04T09:00:00+09:00","local_weekday":"Mon"},{"utc":"2027-01-11T00:00:00Z","local":"2027-01-11T09:00:00+09:00","local_weekday":"Mon"}]}
@@ -542,9 +541,9 @@ integer-like names come first, ascending):
 - `local_time_zone` names that zone: the one Node resolves for the process (`TZ`, else the
   operating system's setting), or `Etc/Unknown` when it resolves none, as for an unknown `TZ`;
   local times are then shown in UTC
-- `data` is not shown; it is in config.json
-- With no schedule declared (no `routing`, or no inbox with `schedules`), nothing is written to
-  stdout, a note goes to stderr, and the exit code is 0
+- `data` is not shown; `pulse inbox show <inbox>` shows the whole definition
+- With no schedule declared in any deployed inbox, nothing is written to stdout, a note goes to
+  stderr, and the exit code is 0
 - `PULSE_SCHEDULE_NOW` replaces the current time, for the test suite. It must be an ISO 8601 time
   with `Z` or an explicit offset (`2026-12-21T00:00:00Z`); any other value is an error, including
   one without an offset, which would otherwise be read in the local zone and move with `TZ`
@@ -553,21 +552,23 @@ integer-like names come first, ascending):
 
 Fires a schedule now, so a consumer can be tested without waiting for the next scheduled time. It
 calls `POST /admin/inboxes/{inbox}/schedules/{name}/trigger` (`api.md` §4) with
-`Authorization: Bearer <admin_token>`, so it fires what the **deployed** configuration declares,
-unlike `list`. The event is marked `trigger: "manual"` and does not affect the cron firings
+`Authorization: Bearer <admin_token>`, so it fires what the deployed definitions declare. The
+event is marked `trigger: "manual"` and does not affect the cron firings
 (`architecture.md` §3.2).
 
 - Both arguments are required and are checked before any request: the inbox name against the
   routing configuration's inbox name rule, the schedule name against `[a-z0-9_]{1,64}`. A missing,
   extra or malformed argument, or an unknown option, exits 1
-- A profile without `admin_token` exits 1 and tells the user to run `pulse setup`
+- A profile without `admin_token` exits 1 and tells the user to run `pulse setup` (§4)
 - On success, writes the response (`inbox`, `schedule`, `event_id`, `scheduled_at`; `api.md` §4)
   as one line of JSON to stdout. The event can be inspected with
   `pulse event show <event_id> --inbox <inbox>`
-- 404 means the deployed configuration does not declare that schedule on that inbox. It exits 1
-  saying so; when the local profile config does declare it, the message tells the user to run
-  `pulse deploy`, and otherwise that the local config does not declare it either. A Worker
-  deployed before this endpoint existed also answers 404, and `pulse deploy` fixes that too
+- 404 means the deployed definitions do not declare that schedule on that inbox. It exits 1 saying
+  so, and that `pulse inbox show <inbox>` shows the deployed definition
+- A Worker deployed before the inbox definitions answers this endpoint with 401, not 404: the
+  admin router does not match the path, which falls through to the consumer API. The 401 is
+  checked against `GET /admin/status` as for every command in §4, so an outdated Worker is
+  reported with `pulse deploy` as the fix and an invalid admin token as such
 - Any other failure (401, 5xx, a response that does not match the API's shape, a network failure)
   exits 1 with the status where there is one. A response body quoted in the message is cut to its
   first 200 characters, as a 5xx from the Cloudflare edge is a full HTML page
