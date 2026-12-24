@@ -270,12 +270,17 @@ write definitions run with the schedule counts the admin API returns (`cli.md` Â
 ## pulse inbox list / peek
 
 - `list` shows each inbox's counts (pending / leased / dead letter)
-- `list` shows every inbox declared in the routing config, one inbox per line
-  (only the selected inbox if routing is unset)
+- `list` shows every inbox in the deployed definitions (`GET /admin/inboxes`, with
+  `Authorization: Bearer <admin_token>` and no token in the URL), one inbox per line in ascending
+  name order, each with its subscribe rules, counting each through peek
+- `list` ignores the profile's `routing`: an inbox only the profile declares is not listed
 - `list` includes each inbox's effective `retention_seconds` (the default when the inbox declares
   none)
-- `list` includes each inbox's schedule names as `schedules` in the config's key order, an empty array for
-  an inbox without schedules and when routing is unset
+- `list` includes each inbox's schedule names as `schedules` in ascending order, an empty array for
+  an inbox without schedules
+- `list` on a profile without `admin_token` exits 1 pointing to `pulse setup`, without a request
+- `list` against a Worker that predates inbox definitions (401, then a status without
+  `inbox_definitions`) exits 1 telling the user to run `pulse deploy`, and writes nothing to stdout
 - `peek` does not change the event's state
 - The `--inbox <name>` global option selects the target inbox and passes it to the
   API as the `inbox` query parameter (shared by consumer commands such as listen / peek)

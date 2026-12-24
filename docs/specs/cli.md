@@ -438,11 +438,15 @@ pulse inbox list
 pulse inbox peek --max 10
 ```
 
-- `list`: for **every inbox** declared in the routing configuration, shows the subscribe
-  rules, the effective `retention_seconds`, the names of its schedules (`schedules`, an empty
-  array when it has none; `pulse schedule list` shows their times, §4.4) and counts (pending /
-  leased / dead letter) as one line of JSONL per inbox. If routing is not configured, shows only
-  the selected inbox (default `default`).
+- `list`: for **every inbox** in the deployed inbox definitions (`GET /admin/inboxes`), in
+  ascending name order, shows the subscribe rules, the effective `retention_seconds`, the names of
+  its schedules (`schedules`, in ascending order, an empty array when it has none;
+  `pulse schedule list` shows their times, §4.4) and counts (pending / leased / dead letter,
+  counted through the consumer API's peek) as one line of JSONL per inbox:
+
+  ```json
+  {"inbox":"ci-watch","counts":{"pending":2,"leased":1,"dead_lettered":0,"completed":0},"total":3,"subscribe":[{"source":"github","event_types":["push.*"]}],"retention_seconds":259200,"schedules":[]}
+  ```
 - `peek`: looks at events without leasing them.
 
 ### 4.2 Management (create / update / delete)

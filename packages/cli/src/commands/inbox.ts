@@ -8,12 +8,13 @@
  */
 import { parseArgs } from "node:util";
 import {
+  DEFAULTS,
   INBOX_NAME_PATTERN,
-  inboxRetentionSeconds,
   RoutingConfigSchema,
   type RoutingConfig,
   type SubscribeRule,
 } from "@pulse/shared";
+import { adminClientFor } from "../admin-api.js";
 import type { ApiClient } from "../api-client.js";
 import { loadConfig, saveConfig, resolveProfile, type Config } from "../config.js";
 import { SUPPORTED_SOURCES } from "../sources.js";
@@ -47,6 +48,11 @@ export const inboxCommand = async (
   }
 };
 
+const fail = (message: string): never => {
+  process.stderr.write(`error: ${message}\n`);
+  process.exit(1);
+};
+
 // --- Views ---
 
 const countsFor = async (
@@ -66,23 +72,26 @@ const countsFor = async (
   return { counts, total: events.length };
 };
 
+// Definitions come from the Worker, counts from the consumer API (cli.md §4.1)
 const inboxList = async (api: ApiClient, config: Config): Promise<void> => {
-  // All inboxes declared in the routing config; fall back to the selected inbox
-  const names = config.routing ? Object.keys(config.routing.inboxes) : [config.inbox];
+  const client = adminClientFor(config);
+  if (client.isErr()) return fail(client.error.message);
+  const listed = await client.value.listInboxDefinitions();
+  if (listed.isErr()) return fail(listed.error.message);
 
-  for (const name of names) {
+  const { inboxes } = listed.value;
+  for (const name of Object.keys(inboxes).toSorted()) {
+    const { definition } = inboxes[name]!;
     const { counts, total } = await countsFor(api, name);
-    const subscribe = config.routing?.inboxes[name]?.subscribe;
-    // Names only: `pulse schedule list` shows the times (cli.md §4.4)
-    const schedules = Object.keys(config.routing?.inboxes[name]?.schedules ?? {});
     process.stdout.write(
       JSON.stringify({
         inbox: name,
         counts,
         total,
-        ...(subscribe !== undefined ? { subscribe } : {}),
-        retention_seconds: inboxRetentionSeconds(config.routing, name),
-        schedules,
+        subscribe: definition.subscribe,
+        retention_seconds: definition.retention_seconds ?? DEFAULTS.retention_seconds,
+        // Names only: `pulse schedule list` shows the times (cli.md §4.4)
+        schedules: Object.keys(definition.schedules ?? {}).toSorted(),
       }) + "\n",
     );
   }
