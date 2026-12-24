@@ -6,6 +6,7 @@ import { SCHEDULE_SOURCE } from "@pulse/shared";
 import { createIngressRouter } from "./ingress.js";
 import { createErrorHandler } from "./error-handler.js";
 import { findAdapter, isRegisteredSource } from "./registry.js";
+import type { RoutingSnapshot } from "./inbox-definitions.js";
 import type { WorkerEnv } from "./ingress.js";
 import type { InboxDO } from "./inbox-do.js";
 
@@ -273,6 +274,28 @@ describe("POST /webhook/github", () => {
     });
   });
 
+  describe("inbox definitions", () => {
+    it("routes by a definition written to the default inbox's Durable Object, from the next webhook", async () => {
+      const control = env.INBOX.get(env.INBOX.idFromName("default"));
+      const definition = { subscribe: [{ source: "github", event_types: ["issues.*"] }] };
+      expect((await control.putInboxDefinition("ingress-applied", null, definition)).ok).toBe(true);
+
+      const req = await makeWebhookRequest(
+        {
+          action: "opened",
+          issue: { number: 7, html_url: "https://github.com/speria-jp/example/issues/7" },
+          repository: PR_PAYLOAD.repository,
+        },
+        { event: "issues", deliveryId: makeDeliveryId("applied") },
+      );
+      const res = await SELF.fetch(req);
+
+      expect(res.status).toBe(200);
+      const body = await res.json<{ inboxes: FanoutEntry[] }>();
+      expect(inboxNames(body)).toEqual(["default", "ingress-applied"]);
+    });
+  });
+
   describe("source adapter registry", () => {
     // The registered-source path (/webhook/github) is exercised by every test above
     it("returns 404 for an unregistered source path and stores nothing", async () => {
@@ -313,10 +336,23 @@ describe("POST /webhook/github", () => {
 // SELF because beforeAll stores a credential in the shared DO, so the ingress router
 // is exercised directly with a mocked DO namespace.
 
+type IngressContext = { encryptedSecret: string | null; routing: RoutingSnapshot };
+
 type MockStub = {
-  getEncryptedWebhookSecret: () => Promise<string | null>;
+  getIngressContext: (source: string, knownRevision: number | null) => Promise<IngressContext>;
   enqueue: (...args: unknown[]) => Promise<{ event_id: string; duplicate: boolean }>;
 };
+
+/** What the default inbox's Durable Object answers when everything routes to `default`. */
+const contextWith = (encryptedSecret: string | null): IngressContext => ({
+  encryptedSecret,
+  routing: {
+    revision: 1,
+    config: JSON.stringify({
+      inboxes: { default: { subscribe: [{ source: "github", event_types: ["*"] }] } },
+    }),
+  },
+});
 
 const buildUnitApp = (stub: MockStub) => {
   const app = new Hono<{ Bindings: WorkerEnv }>();
@@ -335,7 +371,7 @@ const buildUnitApp = (stub: MockStub) => {
 describe("POST /webhook/github (unit tests with a mocked DO)", () => {
   it("returns a non-2xx when the webhook secret is not configured (setup incomplete)", async () => {
     const { app, mockEnv } = buildUnitApp({
-      getEncryptedWebhookSecret: async () => null,
+      getIngressContext: async () => contextWith(null),
       enqueue: async () => {
         throw new Error("enqueue must not be reached");
       },
@@ -351,7 +387,7 @@ describe("POST /webhook/github (unit tests with a mocked DO)", () => {
   it("returns a non-2xx when enqueue fails with a storage error (GitHub redelivery expected)", async () => {
     const encryptedSecret = await encrypt(ENCRYPTION_KEY, TEST_SECRET);
     const { app, mockEnv } = buildUnitApp({
-      getEncryptedWebhookSecret: async () => encryptedSecret,
+      getIngressContext: async () => contextWith(encryptedSecret),
       enqueue: async () => {
         throw new Error("storage failure (test)");
       },
@@ -381,11 +417,23 @@ type MockEnvelope = { id: string; event_type: string; source_event_id: string };
  * The mock deduplicates per inbox, mirroring `UNIQUE(source, source_event_id)` being a
  * per-Durable-Object constraint (architecture.md §4.3) — the property that makes a
  * redelivery a repair rather than a duplication.
+ *
+ * `routing` is what the default inbox's Durable Object answers `getIngressContext` with:
+ * a configuration object, sent as the body of revision 1, or a function of the revision
+ * the isolate sent. `contexts` records each call's arguments.
  */
-const buildRoutingApp = (routing: object | undefined, failingInboxes: string[] = []) => {
+const buildRoutingApp = (
+  routing: object | ((knownRevision: number | null) => RoutingSnapshot),
+  failingInboxes: string[] = [],
+) => {
   const enqueued: Record<string, MockEnvelope[]> = {};
   const failing = new Set(failingInboxes);
+  const contexts: Array<{ source: string; knownRevision: number | null }> = [];
   const encryptedSecretPromise = encrypt(ENCRYPTION_KEY, TEST_SECRET);
+  const snapshotFor =
+    typeof routing === "function"
+      ? routing
+      : (): RoutingSnapshot => ({ revision: 1, config: JSON.stringify(routing) });
 
   const app = new Hono<{ Bindings: WorkerEnv }>();
   app.onError(createErrorHandler<{ Bindings: WorkerEnv }>());
@@ -397,7 +445,13 @@ const buildRoutingApp = (routing: object | undefined, failingInboxes: string[] =
       get: (id: unknown) => {
         const inboxName = (id as { name: string }).name;
         return {
-          getEncryptedWebhookSecret: () => encryptedSecretPromise,
+          getIngressContext: async (source: string, knownRevision: number | null) => {
+            contexts.push({ source, knownRevision });
+            return {
+              encryptedSecret: await encryptedSecretPromise,
+              routing: snapshotFor(knownRevision),
+            };
+          },
           enqueue: async (envelope: MockEnvelope) => {
             if (failing.has(inboxName)) {
               throw new Error(`storage failure (test): ${inboxName}`);
@@ -414,10 +468,9 @@ const buildRoutingApp = (routing: object | undefined, failingInboxes: string[] =
       },
     } as unknown as DurableObjectNamespace<InboxDO>,
     ENCRYPTION_KEY,
-    ...(routing !== undefined ? { ROUTING_CONFIG: JSON.stringify(routing) } : {}),
   };
 
-  return { app, mockEnv, enqueued, failing };
+  return { app, mockEnv, enqueued, failing, contexts };
 };
 
 type FanoutEntry = { inbox: string; event_id: string; duplicate: boolean };
@@ -502,15 +555,35 @@ describe("routing (subscription filter)", () => {
     expect(parsed["event_type"]).toBe("pull_request.opened");
   });
 
-  it("routes everything to the default inbox when no config is injected", async () => {
-    const { app, mockEnv, enqueued } = buildRoutingApp(undefined);
+  it("routes by the revision it holds when no definitions body is sent", async () => {
+    const config = JSON.stringify({
+      inboxes: { held: { subscribe: [{ source: "github", event_types: ["*"] }] } },
+    });
+    const { app, mockEnv, enqueued, contexts } = buildRoutingApp((knownRevision) =>
+      knownRevision === 7 ? { revision: 7 } : { revision: 7, config },
+    );
 
-    const req = await makeWebhookRequest(PR_PAYLOAD, { deliveryId: makeDeliveryId("noconf") });
+    for (const suffix of ["held-1", "held-2"]) {
+      const req = await makeWebhookRequest(PR_PAYLOAD, { deliveryId: makeDeliveryId(suffix) });
+      expect((await app.request(req, undefined, mockEnv)).status).toBe(200);
+    }
+
+    expect(contexts[1]).toEqual({ source: "github", knownRevision: 7 });
+    expect(enqueued["held"]).toHaveLength(2);
+  });
+
+  it("returns 500 and stores nothing when the definitions body does not parse", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { app, mockEnv, enqueued } = buildRoutingApp(() => ({
+      revision: 1_000,
+      config: "{not json",
+    }));
+
+    const req = await makeWebhookRequest(PR_PAYLOAD, { deliveryId: makeDeliveryId("badconf") });
     const res = await app.request(req, undefined, mockEnv);
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { inboxes: FanoutEntry[] };
-    expect(inboxNames(body)).toEqual(["default"]);
-    expect(enqueued["default"]).toHaveLength(1);
+
+    expect(res.status).toBe(500);
+    expect(enqueued).toEqual({});
   });
 });
 
@@ -620,7 +693,7 @@ describe("fan-out partial failure", () => {
 const buildCapturingApp = () => {
   const enqueued: unknown[] = [];
   const { app, mockEnv } = buildUnitApp({
-    getEncryptedWebhookSecret: async () => await encrypt(ENCRYPTION_KEY, TEST_SECRET),
+    getIngressContext: async () => contextWith(await encrypt(ENCRYPTION_KEY, TEST_SECRET)),
     enqueue: async (...args: unknown[]) => {
       enqueued.push(args[0]);
       return { event_id: "evt_1", duplicate: false };
@@ -672,9 +745,9 @@ describe("POST /webhook/github — envelope validation", () => {
 const buildProbeApp = () => {
   const cost = { secretFetches: 0, enqueues: 0 };
   const { app, mockEnv } = buildUnitApp({
-    getEncryptedWebhookSecret: async () => {
+    getIngressContext: async () => {
       cost.secretFetches += 1;
-      return await encrypt(ENCRYPTION_KEY, TEST_SECRET);
+      return contextWith(await encrypt(ENCRYPTION_KEY, TEST_SECRET));
     },
     enqueue: async () => {
       cost.enqueues += 1;
@@ -744,7 +817,7 @@ describe("POST /webhook/:source — registry lookup and check ordering", () => {
 
   it("returns 503 without disclosing which secret is missing", async () => {
     const { app, mockEnv } = buildUnitApp({
-      getEncryptedWebhookSecret: async () => null,
+      getIngressContext: async () => contextWith(null),
       enqueue: async () => {
         throw new Error("enqueue must not be reached");
       },
@@ -761,7 +834,7 @@ describe("POST /webhook/:source — registry lookup and check ordering", () => {
 
   it("returns 503 rather than using an empty decrypted secret as an HMAC key", async () => {
     const { app, mockEnv } = buildUnitApp({
-      getEncryptedWebhookSecret: async () => await encrypt(ENCRYPTION_KEY, ""),
+      getIngressContext: async () => contextWith(await encrypt(ENCRYPTION_KEY, "")),
       enqueue: async () => {
         throw new Error("enqueue must not be reached");
       },

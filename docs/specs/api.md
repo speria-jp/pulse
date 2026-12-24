@@ -50,10 +50,14 @@ Receives a webhook from SaaS. Authentication is the source adapter's signature v
 - Checks are ordered by cost, so an unauthenticated caller cannot drive a Durable Object round trip
   and an AES decrypt with an unsigned request: unknown source → declared `Content-Length` →
   missing signature header → actual body size → secret lookup → signature verification
-  (`events.md` §5)
+  (`events.md` §5). The secret lookup is one call to the `default` inbox's Durable Object, which
+  also returns the inbox definitions when this isolate does not hold their current revision
+  (`architecture.md` §3.1)
 - The 503 body does not say *which* secret is missing. The endpoint is public, and the previous
   message told an anonymous caller whether setup had completed
-- Evaluates the routing configuration and enqueues to every matching inbox (`architecture.md` §3.1)
+- Evaluates the inbox definitions received with the secret and enqueues to every matching inbox
+  (`architecture.md` §3.1), so a definition written through the admin API routes the next
+  webhook. Definitions that cannot be read return 500
 
 Response (200):
 

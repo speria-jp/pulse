@@ -1,24 +1,16 @@
 import { Hono } from "hono";
-import { EnvelopeSchema } from "@pulse/shared";
+import { EnvelopeSchema, selectInboxes } from "@pulse/shared";
 import type { InboxDO } from "./inbox-do.js";
 import { findAdapter } from "./registry.js";
 import { decrypt } from "./crypto.js";
-import { resolveTargets } from "./routing.js";
+import { acceptRoutingSnapshot, cachedRouting, controlStub } from "./routing.js";
 
 export type WorkerEnv = {
   INBOX: DurableObjectNamespace<InboxDO>;
   ENCRYPTION_KEY: string;
-  // Routing config JSON injected at deploy time as a plain text binding
-  // (architecture.md §3.1). Optional: when absent, everything routes to "default".
-  ROUTING_CONFIG?: string;
 };
 
 const MAX_BODY_SIZE = 1_048_576; // 1MB
-
-// InboxDO stub type including setup-related methods
-type InboxDOStub = DurableObjectStub<InboxDO> & {
-  getEncryptedWebhookSecret: (source: string) => Promise<string | null>;
-};
 
 export const createIngressRouter = (): Hono<{ Bindings: WorkerEnv }> => {
   const app = new Hono<{ Bindings: WorkerEnv }>();
@@ -55,10 +47,16 @@ export const createIngressRouter = (): Hono<{ Bindings: WorkerEnv }> => {
       return c.json({ code: "invalid_request", message: "body size exceeds the limit" }, 413);
     }
 
-    // 4. Fetch the per-source webhook secret from the control DO ("default") and decrypt it
-    const doId = env.INBOX.idFromName("default");
-    const stub = env.INBOX.get(doId) as InboxDOStub;
-    const encryptedSecret = await stub.getEncryptedWebhookSecret(sourceName);
+    // 4. Fetch the per-source webhook secret from the control DO ("default"), with the
+    //    inbox definitions when this isolate does not hold their current revision. The
+    //    snapshot is accepted at once, so the isolate parses each revision once whether
+    //    or not this request turns out to be signed (architecture.md §3.1).
+    const base = cachedRouting();
+    const { encryptedSecret, routing } = await controlStub(env.INBOX).getIngressContext(
+      sourceName,
+      base?.revision ?? null,
+    );
+    const routingConfig = acceptRoutingSnapshot(base, routing, Date.now());
 
     // The message stays generic: an anonymous caller should not learn whether this
     // instance has finished provisioning.
@@ -107,7 +105,7 @@ export const createIngressRouter = (): Hono<{ Bindings: WorkerEnv }> => {
     }
 
     // Evaluate routing: copy to every matching inbox, drop observably when none match
-    const targets = resolveTargets(env.ROUTING_CONFIG, envelope.source, envelope.event_type);
+    const targets = selectInboxes(routingConfig, envelope.source, envelope.event_type);
     if (targets.length === 0) {
       console.log(
         JSON.stringify({
