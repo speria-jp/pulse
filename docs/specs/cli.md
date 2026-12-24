@@ -41,31 +41,20 @@ delivered events.
   "admin_token": "...",                 // admin token (long-lived credential for the admin API)
   "cloudflare_account_id": "...",       // target Cloudflare account for deployment
   "cloudflare_auth": "wrangler",        // auth method: "wrangler" | "env"
-  "github_owner": "octocat",            // GitHub login expected to own the App (§2.3, security.md §5.1)
-  "routing": {                          // routing configuration (optional. architecture.md §3.1)
-    "inboxes": {
-      "default": { "subscribe": [{ "source": "github", "event_types": ["*"] }] },
-      "ci-watch": { "subscribe": [{ "source": "github", "event_types": ["push.*"] }], "retention_seconds": 259200 },
-      "routine": { "schedules": { "weekly_report": { "cron": "0 0 * * 1", "timezone": "UTC" } } }
-    }
-  }
+  "github_owner": "octocat"             // GitHub login expected to own the App (§2.3, security.md §5.1)
 }
 ```
 
-`routing` is the normative source for the routing configuration; `pulse setup` /
-`pulse deploy` inject it into the Worker as a plain text binding. If omitted, the default is
-"the `default` inbox subscribes to all events". Configuration changes take effect via
-`pulse deploy`.
+The profile holds no inbox definitions: they live in the deployed Worker (`architecture.md` §3.1)
+and are read and written through the admin API (§4).
 
-An inbox may omit `subscribe`; commands that rewrite the profile (`pulse inbox create` /
-`update` / `delete`) write it back as `"subscribe": []`, which means the same.
-
-Schedules (`architecture.md` §3.2) are declared here, on the inbox that receives them, and applied
-with `pulse deploy`. `cron` is evaluated in UTC and `timezone` must be `"UTC"`: the example fires
-on Monday at 00:00 UTC, which is 09:00 in Asia/Tokyo; `pulse schedule list` (§4.4) shows each
-schedule's next times in UTC and in local time. A schedule's `data` travels in the same plain
-text binding as the rest of `routing` and is readable in the Cloudflare dashboard: never put a
-secret in it (`security.md` §2.1).
+**Migrating a profile with `routing`.** A profile written by an earlier CLI may still have a
+`routing` key, the instance's whole routing configuration (`{ "inboxes": { … } }`), which that CLI
+injected on every deploy. It is read only to migrate the instance: the next `pulse deploy` or
+`pulse setup` injects it once more, so that a Worker whose definitions are not yet initialized
+initializes them from it, reads the deployed definitions back, and then removes `routing` from the
+profile (§2.2). No other command reads it, and once an instance has initialized, editing it changes
+nothing. A profile that does not load because its `routing` is malformed is still an error.
 
 `endpoint` must be an `https:` URL, or an `http:` URL whose host is loopback
 (`localhost`, `127.0.0.1`, `[::1]`). Every request to it carries the consumer credential or the
@@ -230,21 +219,38 @@ pulse deploy
 
 1. Read worker_name / secrets / account info from the profile's config.json (if missing,
    tell the user to run `pulse setup` and exit with an error)
-2. Deploy the bundled build with the same secret bindings, the latest routing configuration,
-   and a new `DEPLOY_ID`
-3. Converge the Worker's Cron Triggers (below)
-4. Wait until `GET /admin/status` returns this deploy's `DEPLOY_ID` to confirm propagation,
-   then exit
+2. Deploy the bundled build with the same secret bindings and a new `DEPLOY_ID`. Only while the
+   profile still has `routing` (§1.1) is it injected as the `ROUTING_CONFIG` plain text binding,
+   which the Worker initializes its inbox definitions from if they are not initialized yet
+   (`architecture.md` §3.1); a migrated profile deploys no routing
+3. Wait until `GET /admin/status` returns this deploy's `DEPLOY_ID` to confirm propagation. A
+   timeout exits 1 and tells the user to re-run `pulse deploy`: the steps below need the new
+   version to answer
+4. Read `GET /admin/inboxes`. `GET /admin/status` does not read the definitions, and this read is
+   what initializes them if nothing has yet. A failure (including a 401) exits 1 and leaves the
+   profile as it was
+5. If the profile has `routing`, compare it with the definitions just read, inbox by inbox
+   (§4, "Displaying a definition"), and when they differ write the diff to stderr with a warning
+   that the deployed definitions are the ones in effect and the profile's `routing` is not used —
+   for example after another machine migrated the instance and definitions were changed there.
+   Then remove `routing` from the profile (the same atomic write as §1.1) and say that the
+   definitions live in the Worker (`pulse inbox show`). This happens only after step 4 succeeded:
+   that read is what shows the Worker holds the definitions. Removing `routing` before it would let
+   the next deploy inject no binding over a Worker that never initialized, which would then start
+   from the implicit default and lose the routing
+6. Converge the Worker's Cron Triggers from the definitions read in step 4 (below), then exit
 
-**Cron Trigger.** While any inbox declares a schedule, the Worker carries exactly one Cron Trigger,
-`* * * * *`; otherwise it carries none (`architecture.md` §3.2). Cron Triggers are not part of the
-script upload, so deploy sets them through Cloudflare's Cron Triggers API after the upload succeeds.
-It reads the current set first and writes only when it differs. The write replaces the Worker's
-whole set, so a Cron Trigger added to this Worker by hand is removed. A newly registered trigger may
-take up to 15 minutes to start firing, and deploy says so; it also says when it removes the trigger.
-A failure here exits non-zero with Cloudflare's error message; the code is already deployed, and
-re-running the deploy converges. The trigger counts against the Cloudflare account's Cron Trigger
-limit.
+**Cron Trigger.** While the deployed definitions declare any schedule, the Worker carries exactly
+one Cron Trigger, `* * * * *`; otherwise it carries none (`architecture.md` §3.2). Cron Triggers are
+not part of the script upload, so deploy sets them through Cloudflare's Cron Triggers API, counting
+the schedules in the definitions it read back. It reads the current set first and writes only when
+it differs. The write replaces the Worker's whole set, so a Cron Trigger added to this Worker by
+hand is removed. A newly registered trigger may take up to 15 minutes to start firing, and deploy
+says so; it also says when it removes the trigger. A failure here exits non-zero with Cloudflare's
+error message; the code is already deployed and the profile already migrated, and re-running the
+deploy converges. The trigger counts against the Cloudflare account's Cron Trigger limit. A command
+that writes a definition converges the trigger too, when it changes whether the instance has any
+schedule (§4.2).
 
 ### 2.3 pulse connect (connecting to a source)
 

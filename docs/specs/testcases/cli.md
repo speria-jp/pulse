@@ -61,9 +61,24 @@ The Cloudflare API is mocked.
 - Does not touch the GitHub App or Manifest flow (does not open a browser)
 - Injects a new `DEPLOY_ID` and waits until `GET /admin/status` returns it,
   confirming propagation
-- Includes the config's `routing` as a plain text binding in the version upload
-  (shared by setup / deploy)
+- Includes the profile's `routing`, while it has one, as the `ROUTING_CONFIG` plain text binding
+  in the version upload, and omits the binding for a profile without it; the deploy after a
+  migration carries no `ROUTING_CONFIG`
 - If `routing` is malformed, exits with an error before deploying
+- A propagation timeout exits 1 telling the user to re-run `pulse deploy`, with no
+  `/admin/inboxes` request, no Cron Trigger write, and the profile's `routing` kept
+- After propagation, reads `GET /admin/inboxes` with `Authorization: Bearer <admin_token>` and no
+  token in the URL, after the `/admin/status` that confirmed it and before the Cron Triggers
+- Removes `routing` from the profile once that read succeeded, leaving every other field as it
+  was, and says the definitions live in the Worker (`pulse inbox show`); no warning when the
+  deployed definitions match it
+- When they differ, warns that the deployed definitions are in effect and the profile's routing
+  is not used, with a unified diff per differing inbox in ascending name order (an inbox only in
+  the profile against `/dev/null`), and still removes `routing`
+- When `GET /admin/inboxes` fails, exits 1 saying the profile was not changed: `routing` is kept
+  and no Cron Trigger is written
+- Counts schedules in the deployed definitions, not the profile: a profile without `routing` over
+  a Worker whose definitions declare a schedule registers the trigger
 - With a schedule declared and no Cron Trigger, registers exactly `* * * * *` after the script
   upload, and says the trigger may take up to 15 minutes to start firing
 - With a schedule declared and the trigger already registered, writes nothing and does not repeat
@@ -71,7 +86,8 @@ The Cloudflare API is mocked.
 - With no schedule declared and the trigger registered, removes it (writes `[]`) and says so
 - With no schedule and no trigger, writes nothing
 - When reading or updating the Cron Triggers fails, exits non-zero after the script upload, with
-  Cloudflare's error message and a note that re-running the deploy converges
+  Cloudflare's error message and a note that re-running the deploy converges; the profile has
+  already been migrated
 - An invalid schedule (an invalid cron, a timezone other than `"UTC"`) exits with an error before
   any Cloudflare API call
 
