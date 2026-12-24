@@ -1,7 +1,12 @@
 /**
- * Testcases: docs/specs/testcases/cli.md §pulse inbox usage, §pulse inbox show
- * Runs against a mock Worker ({mock}/admin/inboxes).
+ * Testcases: docs/specs/testcases/cli.md §pulse inbox usage, §pulse inbox show,
+ * §pulse inbox diff
+ * Runs against a mock Worker ({mock}/admin/inboxes), with definition files in a temp
+ * directory.
  */
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   makeConfigDir,
@@ -63,6 +68,12 @@ const ORCA_ROUTER_DISPLAY = `{
 }
 `;
 
+// A Worker deployed before inbox definitions: 401 on the new paths, a status without the flag
+const outdatedWorker = (req: MockRequest): MockResponse =>
+  req.path === "/admin/status"
+    ? { body: { deploy_id: "old" } }
+    : { status: 401, body: { code: "unauthorized", message: "Invalid credential" } };
+
 describe("pulse inbox usage", () => {
   let config: TestConfigDir;
 
@@ -86,6 +97,7 @@ describe("pulse inbox usage", () => {
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain("Usage: pulse inbox <subcommand>");
       expect(result.stderr).toContain("show <inbox>");
+      expect(result.stderr).toContain("diff -f <file>");
     },
   );
 
@@ -103,8 +115,11 @@ describe("pulse inbox show / diff / apply", () => {
   let definitions: MockInboxDefinitions;
   // Overrides the mock Worker's answer, for paths it returns non-null for
   let override: ((req: MockRequest) => MockResponse | null) | undefined;
+  // Holds the definition files
+  let dir: string;
 
   beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "pulse-definitions-"));
     definitions = mockInboxDefinitions({
       adminToken: ADMIN_TOKEN,
       initial: { ...DEFAULT_ONLY, "orca-router": ORCA_ROUTER },
@@ -123,10 +138,32 @@ describe("pulse inbox show / diff / apply", () => {
   afterEach(async () => {
     await server.close();
     await config.cleanup();
+    await rm(dir, { recursive: true, force: true });
   });
 
   const show = (args: string[]) =>
     runCli(["inbox", "show", ...args], { env: { PULSE_CONFIG_DIR: config.configDir } });
+
+  // Global options go last, where one missing its value cannot take the next argument
+  const diff = (args: string[], globalArgs: string[] = []) =>
+    runCli(["inbox", "diff", ...args, ...globalArgs], {
+      env: { PULSE_CONFIG_DIR: config.configDir },
+    });
+
+  /** Writes a definition file; a string is written as it is */
+  const definitionFile = async (content: unknown, name = "definition.json"): Promise<string> => {
+    const path = join(dir, name);
+    await writeFile(path, typeof content === "string" ? content : JSON.stringify(content));
+    return path;
+  };
+
+  const writes = (): MockRequest[] =>
+    server.requests.filter((r) => r.method === "PUT" || r.method === "DELETE");
+
+  const replaceProfile = async (profile: Record<string, unknown>): Promise<void> => {
+    await config.cleanup();
+    config = await makeConfigDir("pulse-inbox", profile);
+  };
 
   describe("show", () => {
     it("writes the deployed definition to stdout as the display", async () => {
@@ -161,9 +198,8 @@ describe("pulse inbox show / diff / apply", () => {
     );
 
     it("exits 1 pointing to pulse setup when the profile has no admin_token", async () => {
-      await config.cleanup();
       const { admin_token: _dropped, ...rest } = profileConfig(server.url);
-      config = await makeConfigDir("pulse-inbox", rest);
+      await replaceProfile(rest);
 
       const result = await show(["orca-router"]);
 
@@ -173,16 +209,188 @@ describe("pulse inbox show / diff / apply", () => {
     });
 
     it("exits 1 telling the user to run pulse deploy on a Worker that predates definitions", async () => {
-      override = (req) =>
-        req.path === "/admin/status"
-          ? { body: { deploy_id: "old" } }
-          : { status: 401, body: { code: "unauthorized", message: "Invalid credential" } };
+      override = outdatedWorker;
 
       const result = await show(["orca-router"]);
 
       expect(result.code).toBe(1);
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain("pulse deploy");
+    });
+  });
+
+  describe("diff", () => {
+    it("exits 0 with nothing on stdout when the file is the deployed definition", async () => {
+      const path = await definitionFile(ORCA_ROUTER_DISPLAY);
+
+      const result = await diff(["-f", path]);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe("");
+      expect(server.requests).toHaveLength(1);
+      const [get] = server.requests;
+      expect(get!.method).toBe("GET");
+      expect(get!.path).toBe("/admin/inboxes/orca-router");
+      expect(get!.headers.authorization).toBe(`Bearer ${ADMIN_TOKEN}`);
+    });
+
+    it("exits 0 for a file that differs only in key order", async () => {
+      const path = await definitionFile({ ...ORCA_ROUTER, inbox: "orca-router" });
+
+      const result = await diff(["--file", path]);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe("");
+    });
+
+    it("exits 1 and writes the unified diff when the file differs", async () => {
+      const path = await definitionFile({
+        ...ORCA_ROUTER,
+        inbox: "orca-router",
+        retention_seconds: 172800,
+      });
+
+      const result = await diff(["-f", path]);
+
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe(
+        [
+          "--- deployed/orca-router",
+          "+++ file/orca-router",
+          "@@ -8,7 +8,7 @@",
+          "       ]",
+          "     }",
+          "   ],",
+          '-  "retention_seconds": 86400,',
+          '+  "retention_seconds": 172800,',
+          '   "schedules": {',
+          '     "weekly_report": {',
+          '       "cron": "0 0 * * 1",',
+          "",
+        ].join("\n"),
+      );
+      expect(writes()).toEqual([]);
+    });
+
+    it("exits 1 for a file that omits a retention_seconds deployed as the default", async () => {
+      const { retention_seconds: _omitted, ...rest } = ORCA_ROUTER;
+      const path = await definitionFile({ ...rest, inbox: "orca-router" });
+
+      const result = await diff(["-f", path]);
+
+      expect(result.code).toBe(1);
+      expect(result.stdout).toContain('-  "retention_seconds": 86400,');
+    });
+
+    it("exits 1 with every line added for an undeclared inbox", async () => {
+      const path = await definitionFile({ inbox: "new-inbox" });
+
+      const result = await diff(["-f", path]);
+
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe(
+        [
+          "--- /dev/null",
+          "+++ file/new-inbox",
+          "@@ -0,0 +1,4 @@",
+          "+{",
+          '+  "inbox": "new-inbox",',
+          '+  "subscribe": []',
+          "+}",
+          "",
+        ].join("\n"),
+      );
+      expect(writes()).toEqual([]);
+    });
+
+    it.each([
+      ["no -f", []],
+      ["an unknown option", ["-f", "x.json", "--yes"]],
+      ["a missing file", ["-f", "/nonexistent/pulse/definition.json"]],
+    ])("exits 2 without a request for %s", async (_case, args) => {
+      const result = await diff(args);
+
+      expect(result.code).toBe(2);
+      expect(result.stdout).toBe("");
+      expect(server.requests).toHaveLength(0);
+    });
+
+    it("exits 2 without a request for an invalid file", async () => {
+      const path = await definitionFile({ inbox: "orca-router", subscribe: [], retention: 7200 });
+
+      const result = await diff(["-f", path]);
+
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain('"retention"');
+      expect(server.requests).toHaveLength(0);
+    });
+
+    it("exits 2 pointing to pulse setup when the profile has no admin_token", async () => {
+      const { admin_token: _dropped, ...rest } = profileConfig(server.url);
+      await replaceProfile(rest);
+
+      const result = await diff(["-f", await definitionFile(ORCA_ROUTER_DISPLAY)]);
+
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain("pulse setup");
+      expect(server.requests).toHaveLength(0);
+    });
+
+    it("exits 2 when no profile is configured", async () => {
+      await config.cleanup();
+      config = await makeEmptyConfigDir();
+
+      const result = await diff(["-f", await definitionFile(ORCA_ROUTER_DISPLAY)]);
+
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain("No profile is configured");
+    });
+
+    it("exits 2 when the profile does not parse", async () => {
+      await replaceProfile(profileConfig(server.url));
+      await writeFile(join(config.configDir, "profiles", "pulse-inbox", "config.json"), "{");
+
+      const result = await diff(["-f", await definitionFile(ORCA_ROUTER_DISPLAY)]);
+
+      expect(result.code).toBe(2);
+      expect(result.stdout).toBe("");
+    });
+
+    it.each([[["--profile", "../escape"]], [["--profile"]], [["--inbox"]]])(
+      "exits 2 for the invalid global option %j",
+      async (globalArgs) => {
+        const result = await diff(["-f", await definitionFile(ORCA_ROUTER_DISPLAY)], globalArgs);
+
+        expect(result.code).toBe(2);
+        expect(server.requests).toHaveLength(0);
+      },
+    );
+
+    it.each([
+      ["a Worker that predates definitions", outdatedWorker, "pulse deploy"],
+      [
+        "a rejected admin token",
+        (): MockResponse => ({ status: 401, body: { code: "unauthorized", message: "no" } }),
+        "admin_token",
+      ],
+      ["a response the CLI cannot read", (): MockResponse => ({ body: "<html>" }), "Unexpected"],
+    ])("exits 2 against %s", async (_case, answer, fragment) => {
+      override = answer;
+
+      const result = await diff(["-f", await definitionFile(ORCA_ROUTER_DISPLAY)]);
+
+      expect(result.code).toBe(2);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain(fragment);
+    });
+
+    it("exits 2 when the Worker cannot be reached", async () => {
+      await replaceProfile({ ...profileConfig(server.url), endpoint: "http://127.0.0.1:1" });
+
+      const result = await diff(["-f", await definitionFile(ORCA_ROUTER_DISPLAY)]);
+
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain("Could not reach the Worker");
     });
   });
 });

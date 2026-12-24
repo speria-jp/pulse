@@ -394,12 +394,12 @@ accepts responsibility for the event.
 ## 4. Inbox operations
 
 Inbox definitions live in the deployed Worker (`architecture.md` §3.1). The commands in this
-section that read or write them — `pulse inbox list`, `create`, `update`, `delete` and `show`, and
-`pulse schedule list` and `trigger` — call the admin API (`api.md` §4) with
+section that read or write them — `pulse inbox list`, `create`, `update`, `delete`, `show` and
+`diff`, and `pulse schedule list` and `trigger` — call the admin API (`api.md` §4) with
 `Authorization: Bearer <admin_token>`:
 
-- A profile without `admin_token` exits 1 and tells the user to run `pulse setup`, before any
-  request
+- A profile without `admin_token` exits 1 (2 for `pulse inbox diff`, §4.5) and tells the user to
+  run `pulse setup`, before any request
 - A Worker deployed before the inbox definition endpoints answers them with 401, as it answers an
   invalid admin token (`api.md` §4). Only when one of them answers 401 does the CLI read
   `GET /admin/status`: a 401 there, or a response with `inbox_definitions: true`, means the
@@ -648,6 +648,30 @@ pulse inbox show <inbox>
 - An inbox the deployed definitions do not declare (404) exits 1 saying so, with nothing on stdout
 - The inbox name is required and is checked against the inbox name rule before any request; a
   missing, extra or malformed argument, or an unknown option, exits 1
+
+#### pulse inbox diff
+
+```console
+pulse inbox diff -f <file>
+```
+
+Compares a definition file with the deployed definition of the inbox it names, so that a
+consumer's startup script or CI can check that the deployed inbox is what its repository says:
+
+- Reads the file, then the inbox's deployed definition (`GET /admin/inboxes/{inbox}`), and writes a
+  unified diff of the two displays (§4) to stdout, the deployed definition labeled
+  `deployed/<inbox>` and the file `file/<inbox>`. An inbox the deployed definitions do not declare
+  is compared against `/dev/null`: every line of the file is added
+- "No difference" is the Worker's equality for a write (`api.md` §4): what `diff` calls equal,
+  `apply` does not write. An omitted `retention_seconds` and an explicit default differ
+- Nothing is written to the Worker
+- The exit code follows `diff(1)`: **0** when there is no difference (stdout is empty), **1** when
+  there is one (an undeclared inbox included), and **2** for every error: a missing `-f`, an
+  unknown option, a file that cannot be read or does not match, a profile that cannot be loaded or
+  has no `admin_token`, an outdated Worker, a rejected admin token, a network failure, a response
+  the CLI cannot read, and anything unexpected. Every other command exits 1 on an error; `diff`
+  cannot, since 1 must only ever mean "differs". It is its own exception boundary for that reason,
+  and an invalid global option (`--profile`, `--inbox`) given with it exits 2 as well
 
 ---
 

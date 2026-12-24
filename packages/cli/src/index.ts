@@ -36,6 +36,12 @@ Global options:
   --inbox <name>     Target inbox for consumer commands (default: the config's inbox)
 `;
 
+// `pulse inbox diff` keeps exit 1 for "differs", so an invalid global option given
+// with it exits 2, as every other error of it does (cli.md §4.5)
+const rawArgs = process.argv.slice(2);
+const inboxAt = rawArgs.indexOf("inbox");
+const optionErrorExit = inboxAt !== -1 && rawArgs[inboxAt + 1] === "diff" ? 2 : 1;
+
 const die = (message: string): never => {
   process.stderr.write(`error: ${message}\n`);
   process.exit(1);
@@ -52,13 +58,13 @@ const extractProfileOption = (args: string[]): string[] => {
   const profileName = args[idx + 1];
   if (!profileName || profileName.startsWith("-")) {
     process.stderr.write("error: --profile option requires a profile name\n");
-    process.exit(1);
+    process.exit(optionErrorExit);
   }
   // Checked here as well as in config.ts so the message names the option rather
   // than surfacing from whichever command first resolves a path (cli.md §1.1).
   if (!isValidProfileName(profileName)) {
     process.stderr.write(`error: invalid profile name: ${profileName}\n`);
-    process.exit(1);
+    process.exit(optionErrorExit);
   }
 
   // Setting PULSE_PROFILE makes resolveProfile() pick it up
@@ -82,7 +88,7 @@ const extractInboxOption = (args: string[]): string[] => {
   const inboxName = args[idx + 1];
   if (!inboxName || inboxName.startsWith("-")) {
     process.stderr.write("error: --inbox option requires an inbox name\n");
-    process.exit(1);
+    process.exit(optionErrorExit);
   }
 
   inboxOverride = inboxName;
@@ -92,7 +98,6 @@ const extractInboxOption = (args: string[]): string[] => {
 };
 
 const main = async (): Promise<void> => {
-  const rawArgs = process.argv.slice(2);
   const args = extractInboxOption(extractProfileOption(rawArgs));
   const command = args[0];
 

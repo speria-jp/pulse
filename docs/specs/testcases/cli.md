@@ -340,8 +340,8 @@ write definitions run with the schedule counts the admin API returns (`cli.md` Â
 
 ## pulse inbox usage
 
-- `pulse inbox --help` (and `-h` after a subcommand) prints a usage that lists `show`, to stderr,
-  and exits 0, with no profile configured
+- `pulse inbox --help` (and `-h` after a subcommand) prints a usage that lists `show` and `diff`,
+  to stderr, and exits 0, with no profile configured
 - `pulse inbox` without a subcommand, or with an unknown one, prints the usage and exits 1
 
 ## pulse inbox show
@@ -355,6 +355,24 @@ The Worker (`/admin/inboxes`) is mocked.
 - A missing, extra or malformed inbox name exits 1 without a request
 - A profile without `admin_token` exits 1 pointing to `pulse setup`, without a request
 - Against a Worker that predates inbox definitions, exits 1 telling the user to run `pulse deploy`
+
+## pulse inbox diff
+
+The Worker (`/admin/inboxes`) is mocked; definition files are written to a temp directory.
+
+- A file equal to the deployed definition exits 0 with nothing on stdout, after one
+  `GET /admin/inboxes/{inbox}` with `Authorization: Bearer <admin_token>`
+- A file that differs only in key order (in the definition and inside `data`) exits 0
+- A file that differs exits 1 and writes the unified diff, labeled `deployed/<inbox>` and
+  `file/<inbox>`, to stdout
+- A file without `retention_seconds`, against a deployed explicit default, exits 1
+- A file for an undeclared inbox exits 1 and writes every line as added, against `/dev/null`
+- `diff` sends no `PUT` or `DELETE`
+- Exits 2, with nothing on stdout, for each error: no `-f`, an unknown option, a missing file, an
+  invalid file (both without a request), a profile without `admin_token` (pointing to
+  `pulse setup`), no profile configured, a profile that does not parse, an invalid `--profile`, a
+  Worker that predates inbox definitions (naming `pulse deploy`), a rejected admin token, an
+  unreachable Worker, and a response the CLI cannot read
 
 ## pulse inbox create / update / delete
 
