@@ -23,7 +23,10 @@ Common notes:
   is not set, all requests return 503 (`security.md` §5).
 - **Error format**: `{ "code": string, "message": string }`. The `code` to HTTP status mapping is
   `invalid_request`=400 / `unauthorized`=401 / `forbidden`=403 / `not_found`=404 /
-  `lease_conflict`=409 / other=500 (`docs/conventions.md` §1.4).
+  `lease_conflict`=409 / `conflict`=409 / other=500, the same for every API group
+  (`docs/conventions.md` §1.4). `conflict` is a write that lost a compare-and-swap
+  (`PUT /admin/inboxes/{inbox}`, §4); it is a separate code from `lease_conflict` so that a caller
+  never reads it as a lease failure.
 - `message` names the parameter that was wrong and the bound it violated. It does not echo the
   request body or the rejected value back to the caller: a validator's own error text carries the
   input with it, which turns every 400 into a reflection of attacker-chosen bytes and makes the

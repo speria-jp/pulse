@@ -29,6 +29,7 @@ import {
   MAX_RETRY_DELAY_SECONDS,
 } from "@pulse/shared";
 import { isDeclaredInbox } from "./routing.js";
+import { errorResponse } from "./error-status.js";
 
 type Bindings = {
   INBOX: DurableObjectNamespace<InboxDO>;
@@ -36,27 +37,6 @@ type Bindings = {
   // The same binding ingress routes with. Absent means "no config deployed", which
   // admits exactly one inbox: `default` (architecture.md §3.1).
   ROUTING_CONFIG?: string;
-};
-
-/**
- * ErrorCode → HTTP status mapping. See conventions.md §1.4.
- * Centralized in one place instead of repeating it per handler.
- */
-const errorCodeToStatus = (code: string): 400 | 401 | 403 | 404 | 409 | 500 => {
-  switch (code) {
-    case "not_found":
-      return 404;
-    case "lease_conflict":
-      return 409;
-    case "unauthorized":
-      return 401;
-    case "forbidden":
-      return 403;
-    case "invalid_request":
-      return 400;
-    default:
-      return 500;
-  }
 };
 
 /**
@@ -99,7 +79,7 @@ const invalidRequestMessage = (error: ZodError): string => {
 /**
  * Helper that converts a DOResult into an HTTP response.
  * ok: true  → returns the value as-is
- * ok: false → returns the HTTP status mapped from code + { code, message }
+ * ok: false → returns the HTTP status mapped from code + { code, message } (error-status.ts)
  */
 const doResultToResponse = <T>(
   c: Context<{ Bindings: Bindings }>,
@@ -113,8 +93,7 @@ const doResultToResponse = <T>(
     }
     return c.json(result.value as Record<string, unknown>);
   }
-  const status = errorCodeToStatus(result.error.code);
-  return c.json({ code: result.error.code, message: result.error.message }, status);
+  return errorResponse(c, result.error);
 };
 
 // Long poll settings for GET /events (listAvailable).

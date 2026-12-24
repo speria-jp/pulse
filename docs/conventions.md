@@ -26,6 +26,7 @@ Classify every failure into one of two categories and handle them differently.
 export type ErrorCode =
   | "not_found"
   | "lease_conflict"
+  | "conflict"
   | "unauthorized"
   | "forbidden"
   | "invalid_request"

@@ -73,6 +73,9 @@ picks which inbox the stub addresses, so the separation rests on the router call
 ## Error format
 
 - Error responses are machine-readable JSON (`code` / `message`)
+- Each error code maps to one HTTP status, shared by every router: `invalid_request` 400,
+  `unauthorized` 401, `forbidden` 403, `not_found` 404, `lease_conflict` 409, `conflict` 409,
+  `internal` 500
 - A `message` names the parameter and the bound it violated, and does not contain the rejected
   value or the request body (`api.md` §1) — an invalid inbox name, an out-of-range `max`, and a
   malformed body all produce a message free of caller-supplied bytes

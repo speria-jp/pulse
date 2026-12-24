@@ -7,12 +7,13 @@ describe("ErrorCode", () => {
     const codes: ErrorCode[] = [
       "not_found",
       "lease_conflict",
+      "conflict",
       "unauthorized",
       "forbidden",
       "invalid_request",
       "internal",
     ];
-    expect(codes).toHaveLength(6);
+    expect(codes).toHaveLength(7);
   });
 });
 
