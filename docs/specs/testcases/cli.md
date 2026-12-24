@@ -27,11 +27,25 @@ The Cloudflare API and GitHub are mocked.
   (does not open a browser or issue a session)
 - If the Cloudflare API fails, exits non-zero with an error on stderr, and does not leave the
   config file in a half-written state
-- When the profile declares a schedule, registers the Cron Trigger after the deploy, as
-  `pulse deploy` does
+- When the deployed definitions declare a schedule (here initialized from the profile's
+  `routing`), registers the Cron Trigger after the deploy, as `pulse deploy` does
 - When reading or updating the Cron Triggers fails, exits non-zero with Cloudflare's error message
   and a note that re-running the deploy converges, and the profile is already saved with the
-  secrets that were deployed (the sync runs after config.json is written)
+  secrets that were deployed, and already migrated (no `routing`)
+- A profile with `routing` injects it as `ROUTING_CONFIG`; after propagation is confirmed, setup
+  reads `GET /admin/inboxes` with `Authorization: Bearer <admin_token>` and no token in the URL,
+  before the Cron Triggers and the github status, then removes `routing` from the profile, keeping
+  the secrets, and says the definitions live in the Worker (`pulse inbox show`)
+- A first setup injects no `ROUTING_CONFIG` and reads the definitions with the admin token it
+  generated
+- When the profile's `routing` differs from the deployed definitions, warns with the unified diff
+  (`--- /dev/null` / `+++ profile/<inbox>` for an inbox only the profile has) and still removes
+  `routing`
+- When `GET /admin/inboxes` fails, exits 1 saying the profile was not changed and naming
+  `pulse setup`; the profile keeps `routing` and holds the deployed secrets, and no Cron Trigger
+  is read or written
+- A propagation timeout exits 1 telling the user to re-run `pulse setup`, without reading the
+  definitions, and the profile keeps `routing`
 
 ### encryption key safety (`security.md` §6.1)
 

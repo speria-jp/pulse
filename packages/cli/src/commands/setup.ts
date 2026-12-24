@@ -9,7 +9,6 @@
  */
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
-import { countSchedules } from "@pulse/shared";
 import {
   saveConfig,
   loadConfigIfExists,
@@ -24,13 +23,12 @@ import {
   fetchAccounts,
   resolveWorkerBundle,
   deployWorker,
-  syncCronTrigger,
-  cronTriggerNote,
   generateDeployId,
   waitForDeployPropagation,
   fetchGithubStatus,
 } from "../cloudflare.js";
 import type { AuthMethod, ResolvedAuth, SavedAuth } from "../cloudflare-auth.js";
+import { convergeAfterDeploy } from "../post-deploy.js";
 import { intro, outro, note, log, spinner, select, password } from "../prompts.js";
 
 const generateSecret = (): string => randomBytes(32).toString("hex");
@@ -275,13 +273,14 @@ export const setupCommand = async (args: string[]): Promise<void> => {
   });
 
   // 3. Load and deploy the Worker bundle
+  const cloudflare = { accountId: auth.accountId, apiToken: auth.apiToken, workerName };
   const workerScript = await resolveWorkerBundle();
   const deploySpinner = spinner();
   deploySpinner.start("Deploying Worker");
   let endpoint: string;
   try {
     endpoint = await deployWorker(
-      { accountId: auth.accountId, apiToken: auth.apiToken, workerName },
+      cloudflare,
       workerScript,
       {
         CONSUMER_CREDENTIAL: consumerCredential,
@@ -289,6 +288,7 @@ export const setupCommand = async (args: string[]): Promise<void> => {
         ENCRYPTION_KEY: encryptionKey,
       },
       deployId,
+      // Only a profile not yet migrated has it: the Worker initializes from it (cli.md §2.2)
       existing?.routing,
     );
   } catch (err) {
@@ -297,7 +297,9 @@ export const setupCommand = async (args: string[]): Promise<void> => {
   }
   deploySpinner.stop(`Deploy complete: ${endpoint}`);
 
-  // 4. Save the config to the profile (0600 because it contains secrets)
+  // 4. Save the config to the profile (0600 because it contains secrets). The Worker
+  //    already runs with these secrets, so this comes before anything that can fail.
+  //    `routing` is kept until the definitions are read back (step 6).
   const config: Config = {
     worker_name: workerName,
     endpoint,
@@ -318,16 +320,6 @@ export const setupCommand = async (args: string[]): Promise<void> => {
     log.info(`Set default profile to '${profileName}'`);
   }
 
-  // After the save: the Worker already runs with these secrets, so a failure here (an
-  // account at its Cron Trigger limit) must not leave a profile that does not hold them.
-  const cronNote = cronTriggerNote(
-    await syncCronTrigger(
-      { accountId: auth.accountId, apiToken: auth.apiToken, workerName },
-      existing?.routing === undefined ? 0 : countSchedules(existing.routing),
-    ),
-  );
-  if (cronNote !== null) log.info(cronNote);
-
   // 5. Confirm the new version has propagated before trusting any status it reports
   //    (a HEAD liveness check passes even while the old version is still served, causing a 403 in the browser)
   const verifySpinner = spinner();
@@ -340,7 +332,19 @@ export const setupCommand = async (args: string[]): Promise<void> => {
   }
   verifySpinner.stop("Worker startup verified");
 
-  // 6. If the App is already created, we're done here (idempotent)
+  // 6. Read the deployed inbox definitions back, retire the profile's `routing`, and
+  //    converge the Cron Trigger from them (cli.md §2.2 steps 4-6)
+  await convergeAfterDeploy({
+    command: "setup",
+    profileName,
+    config,
+    endpoint,
+    adminToken,
+    cloudflare,
+    report: { info: log.info, warn: log.warn },
+  });
+
+  // 7. If the App is already created, we're done here (idempotent)
   const githubStatus = await fetchGithubStatus(endpoint, adminToken);
 
   // Before claiming success, check that the key we just deployed can actually read
@@ -367,7 +371,7 @@ export const setupCommand = async (args: string[]): Promise<void> => {
     return;
   }
 
-  // 7. The connection flow is started explicitly with `pulse connect`;
+  // 8. The connection flow is started explicitly with `pulse connect`;
   //    setup never opens a browser
   note("Run `pulse connect github` to create the GitHub App", "Next step");
   outro("Setup is complete. The GitHub App is not created yet.");

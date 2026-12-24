@@ -6,6 +6,8 @@
  * Like the real Worker, it initializes on first use: from the `ROUTING_CONFIG`
  * binding of the last script upload it was shown, else the implicit default
  * (architecture.md §3.1). `initial` stands for an instance already initialized.
+ * Without `adminToken`, it accepts the `ADMIN_TOKEN` of the last upload, as the
+ * deployed Worker would.
  */
 import { SUPPORTED_SOURCES } from "../sources.js";
 import type { MockRequest, MockResponse } from "./helpers.js";
@@ -20,13 +22,14 @@ type Entry = { revision: number; definition: Definition };
 export type MockInboxDefinitions = {
   /** The response to an inbox definition request, or null for any other request */
   handle: (req: MockRequest) => MockResponse | null;
-  /** Shows the mock a script upload, whose ROUTING_CONFIG binding initializes it */
+  /** Shows the mock a script upload: its ROUTING_CONFIG binding initializes it */
   observeUpload: (body: string) => void;
   /** The stored definitions, by inbox (initializing them, as a read would) */
   definitions: () => Record<string, Definition>;
 };
 
 const ROUTING_BINDING = /"name":"ROUTING_CONFIG","text":("(?:[^"\\]|\\.)*")/;
+const ADMIN_TOKEN_BINDING = /"name":"ADMIN_TOKEN","text":"([^"]+)"/;
 
 const withSubscribe = (definition: Definition): Definition => ({
   ...definition,
@@ -40,10 +43,11 @@ const scheduleCount = (inboxes: Map<string, Entry>): number =>
   );
 
 export const mockInboxDefinitions = (options: {
-  adminToken: string;
+  adminToken?: string;
   initial?: Record<string, Definition>;
 }): MockInboxDefinitions => {
   let binding: string | undefined;
+  let uploadedToken: string | undefined;
   let inboxes: Map<string, Entry> | undefined;
   let revision = 1;
 
@@ -70,7 +74,8 @@ export const mockInboxDefinitions = (options: {
   const handle = (req: MockRequest): MockResponse | null => {
     const match = /^\/admin\/inboxes(?:\/([^/]+))?$/.exec(req.path);
     if (match === null) return null;
-    if (req.headers.authorization !== `Bearer ${options.adminToken}`) {
+    const adminToken = options.adminToken ?? uploadedToken;
+    if (adminToken === undefined || req.headers.authorization !== `Bearer ${adminToken}`) {
       return { status: 401, body: { code: "unauthorized", message: "Invalid admin token" } };
     }
     const stored = load();
@@ -137,6 +142,7 @@ export const mockInboxDefinitions = (options: {
     observeUpload: (body) => {
       const literal = ROUTING_BINDING.exec(body)?.[1];
       binding = literal === undefined ? undefined : (JSON.parse(literal) as string);
+      uploadedToken = ADMIN_TOKEN_BINDING.exec(body)?.[1] ?? uploadedToken;
     },
     definitions: () =>
       Object.fromEntries([...load()].map(([name, entry]) => [name, entry.definition])),

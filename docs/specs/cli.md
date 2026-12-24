@@ -184,24 +184,28 @@ Execution steps (inspects the state and runs only what's needed):
    recovery path (`pulse connect github --recreate` for GitHub, re-entering the secret for a
    manually configured source), and `--force-new-encryption-key` covers a deliberate reset
 2. Deploy the prebuilt Worker bundle bundled with the CLI via the Cloudflare API. Secrets
-   are included in the version upload as `secret_text` bindings; the routing configuration
-   and a `DEPLOY_ID` unique to this deploy are included as plain text bindings
-3. Write config.json (0600). On the first setup, also set `current`. Then converge the Worker's
-   Cron Triggers as `pulse deploy` does (§2.2). This comes after the write on purpose: the
-   Worker already runs with the secrets this setup generated, so the profile must hold them
-   before a failure here (for example the account's Cron Trigger limit) can stop setup. A failure
-   exits non-zero with the same message and hint as in `pulse deploy`
+   are included in the version upload as `secret_text` bindings, and a `DEPLOY_ID` unique to this
+   deploy as a plain text binding; a profile that still has `routing` injects it as
+   `ROUTING_CONFIG`, as in `pulse deploy` (§2.2 step 2)
+3. Write config.json (0600), keeping `routing` for now. On the first setup, also set `current`.
+   This comes before anything else that can fail on purpose: the Worker already runs with the
+   secrets this setup generated, so the profile must hold them before a later step can stop setup
 4. Confirm **propagation of the new version** by waiting until `GET /admin/status` returns
    the `DEPLOY_ID` just injected (a mere liveness check would pass even while the old
-   version is still being served, leading to a 403 in the browser). Then read
-   `GET /admin/sources/github/status`.
+   version is still being served, leading to a 403 in the browser). A timeout exits 1 telling the
+   user to re-run `pulse setup`
+5. Read the deployed inbox definitions back, migrate a profile that still has `routing`, and
+   converge the Worker's Cron Triggers, as `pulse deploy` does (§2.2 steps 4–6), with the same
+   messages, `pulse setup` named where deploy names itself. A failure exits non-zero; a failure to
+   read the definitions leaves `routing` in the profile
+6. Read `GET /admin/sources/github/status`.
 
    `secret_decryptable: false` there means the deployed key cannot read what is stored, so setup
    **reports the failure and exits non-zero** instead of claiming success. It is the only step
    that can tell the user, and the alternative is that they find out from webhooks that stopped
    arriving. Otherwise, **if the App is already created, print "already configured" and exit
    here**
-5. If not yet created, tell the user "next, run `pulse connect github`" and **exit
+7. If not yet created, tell the user "next, run `pulse connect github`" and **exit
    successfully**. No browser is opened (the GitHub integration is only launched via an
    explicit `pulse connect`)
 
