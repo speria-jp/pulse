@@ -87,12 +87,12 @@ currently published, unpinned and unverified, into a process that is at that mom
 Cloudflare credentials — a large blast radius bought for one saved keystroke, since the refresh
 already fails over to "run `wrangler login` and retry, or choose another auth method".
 
-Commands that write inbox definitions (`pulse inbox create` / `update` / `delete`, §4.2) need
-Cloudflare only to converge the Cron Trigger, and they never prompt for it, on a TTY or not: they
-use the saved method (wrangler's login state, refreshed as above, or the environment), then
-`CLOUDFLARE_API_TOKEN` with `CLOUDFLARE_ACCOUNT_ID` or the saved `cloudflare_account_id`. Their
-diagnostics go to stderr only. When neither yields a credential, the Cron Trigger is not converged
-and the command fails as §4.2 describes.
+Commands that write inbox definitions (`pulse inbox create` / `update` / `delete`, §4.2, and
+`pulse inbox apply`, §4.5) need Cloudflare only to converge the Cron Trigger, and they never prompt
+for it, on a TTY or not: they use the saved method (wrangler's login state, refreshed as above, or
+the environment), then `CLOUDFLARE_API_TOKEN` with `CLOUDFLARE_ACCOUNT_ID` or the saved
+`cloudflare_account_id`. Their diagnostics go to stderr only. When neither yields a credential, the
+Cron Trigger is not converged and the command fails as §4.2 describes.
 
 ### Profile selection
 
@@ -394,8 +394,8 @@ accepts responsibility for the event.
 ## 4. Inbox operations
 
 Inbox definitions live in the deployed Worker (`architecture.md` §3.1). The commands in this
-section that read or write them — `pulse inbox list`, `create`, `update`, `delete`, `show` and
-`diff`, and `pulse schedule list` and `trigger` — call the admin API (`api.md` §4) with
+section that read or write them — `pulse inbox list`, `create`, `update`, `delete`, `show`, `diff`
+and `apply`, and `pulse schedule list` and `trigger` — call the admin API (`api.md` §4) with
 `Authorization: Bearer <admin_token>`:
 
 - A profile without `admin_token` exits 1 (2 for `pulse inbox diff`, §4.5) and tells the user to
@@ -490,7 +490,8 @@ pulse inbox delete ci-watch
   writes the result back naming the revision it read. A nonexistent name (404) exits 1 telling the
   user to use `create`; a 409 means another write landed between the read and this one, and exits
   1 telling the user to re-run. A definition already equal to the result is not written
-- Settings other than the subscribe rules are written with a definition file (`pulse inbox apply`)
+- Settings other than the subscribe rules are written with a definition file
+  (`pulse inbox apply`, §4.5)
 - `delete` deletes the definition (`DELETE /admin/inboxes/{inbox}`; a nonexistent name exits 1).
   It does not delete events already stored server-side. Tells the user that inflow stops and
   remaining events will naturally expire via retention, under the default now that the inbox is
@@ -522,7 +523,8 @@ name would silently address an inbox that nothing writes to.
 
 Schedules are declared under `schedules` in an inbox's definition (`architecture.md` §3.2), which
 lives in the deployed Worker; they are written with the rest of the definition by
-`pulse inbox apply`, and `pulse inbox update` keeps them. `pulse schedule` reads and fires them.
+`pulse inbox apply` (§4.5), and `pulse inbox update` keeps them. `pulse schedule` reads and fires
+them.
 
 ```console
 pulse schedule list
@@ -672,6 +674,50 @@ consumer's startup script or CI can check that the deployed inbox is what its re
   the CLI cannot read, and anything unexpected. Every other command exits 1 on an error; `diff`
   cannot, since 1 must only ever mean "differs". It is its own exception boundary for that reason,
   and an invalid global option (`--profile`, `--inbox`) given with it exits 2 as well
+
+#### pulse inbox apply
+
+```console
+pulse inbox apply -f <file>
+```
+
+Makes the file's definition the inbox's deployed definition, touching no other inbox:
+
+1. Reads and checks the file. A missing `-f`, an unknown option or an invalid file exits 1, before
+   any request
+2. Reads the inbox's deployed definition and revision (`GET /admin/inboxes/{inbox}`); 404 means
+   the inbox is not declared yet
+3. Writes the diff, as `diff` shows it, to stderr, or a note that the deployed definition is
+   already the file's
+4. Only when they differ, writes the file's definition with `PUT /admin/inboxes/{inbox}`, naming
+   the revision read in step 2 as `expected_revision` (`null` for an undeclared inbox). A 409 means
+   another write landed between the read and this one: nothing is written, and the command exits 1
+   telling the user to re-run it. A 400 — such as more than 50 schedules across the instance —
+   exits 1 with the Worker's message
+5. Converges the Cron Trigger when the write crossed 0 schedules, as §4.2 describes: with the
+   Cloudflare credential §1.1 describes and no prompt, and with the same notes. When it cannot, the
+   definition stays applied and the command exits 1 saying so and naming `pulse deploy`
+6. Writes the result to stdout as one line of JSON:
+
+   ```json
+   {"inbox":"orca-router","revision":13,"changed":true}
+   ```
+
+   `revision` is the inbox's revision after the command (the one read in step 2 when nothing was
+   written) and `changed` whether this command wrote it. stdout carries this line only when the
+   command exits 0
+
+- There is no confirmation prompt, so a consumer's startup script can run `apply`; `diff` is the
+  check to run first
+- When nothing differs, nothing is written and no revision changes
+- The file replaces the whole definition: a `retention_seconds` or `schedules` deployed but absent
+  from the file is removed
+- When two repositories apply the same inbox name, the later apply wins: inboxes have no owner.
+  The compare-and-swap only keeps a write made between this command's read and its own from being
+  overwritten unseen
+- `apply` never deletes an inbox; `pulse inbox delete` does (§4.2)
+- A profile without `admin_token`, an outdated Worker, a rejected admin token or a network failure
+  exits 1 as for every command in §4
 
 ---
 

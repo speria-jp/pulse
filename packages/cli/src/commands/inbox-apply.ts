@@ -1,16 +1,19 @@
 /**
- * pulse inbox show / diff — one inbox's deployed definition as a definition file, and
- * a definition file against it. See docs/specs/cli.md §4.5.
+ * pulse inbox show / diff / apply — one inbox's deployed definition as a definition
+ * file, a definition file against it, and applying a file. See docs/specs/cli.md §4.5.
  *
  * A consumer's repository keeps the file; the definition in effect is the one stored
- * in the Worker, read through the admin API. The commands load the profile
- * themselves, and the global --inbox option does not apply to them.
+ * in the Worker, read and written through the admin API, one inbox at a time. The
+ * commands load the profile themselves, and the global --inbox option does not apply
+ * to them.
  */
 import { parseArgs } from "node:util";
 import { InboxNameSchema, type InboxDefinitionEntry } from "@pulse/shared";
 import { err, ok, type ResultAsync } from "neverthrow";
 import { adminClientFor, type AdminApiError, type AdminClient } from "../admin-api.js";
+import { cronTriggerNote } from "../cloudflare.js";
 import { loadConfig } from "../config.js";
+import { convergeCronTriggerAfterWrite } from "../cron-trigger.js";
 import { readDefinitionFile, type DefinitionFile } from "../definition-file.js";
 import { diffInboxDefinitions, formatInboxDefinition } from "../inbox-display.js";
 
@@ -108,4 +111,65 @@ const diffExitCode = async (args: string[]): Promise<DiffExit> => {
   } catch (cause) {
     return diffError(cause instanceof Error ? cause.message : String(cause));
   }
+};
+
+const writeResult = (inbox: string, revision: number, changed: boolean): void => {
+  process.stdout.write(JSON.stringify({ inbox, revision, changed }) + "\n");
+};
+
+/**
+ * Reads the current definition, shows the diff, and writes the file's definition
+ * naming the revision it read, so a write that lands in between is refused rather
+ * than overwritten unseen. No prompt: `diff` is the check before it (cli.md §4.5).
+ */
+export const inboxApply = async (args: string[]): Promise<void> => {
+  const { values } = parseArgs({ args, options: FILE_OPTION, strict: true });
+  if (values.file === undefined) {
+    return fail(
+      "a definition file is required\n  e.g. pulse inbox apply -f pulse/orca-router.json",
+    );
+  }
+  const file = await readDefinitionFile(values.file);
+  if (file.isErr()) return fail(file.error.message);
+  const { inbox, definition } = file.value;
+
+  const config = await loadConfig();
+  const client = adminClientFor(config);
+  if (client.isErr()) return fail(client.error.message);
+  const current = await currentDefinition(client.value, inbox);
+  if (current.isErr()) return fail(current.error.message);
+
+  // An undeclared inbox always differs, so an empty diff has a current revision
+  const diff = definitionDiff(file.value, current.value);
+  if (diff === "" && current.value !== null) {
+    process.stderr.write(`No changes: inbox '${inbox}' already has this definition.\n`);
+    return writeResult(inbox, current.value.revision, false);
+  }
+  process.stderr.write(diff);
+
+  const written = await client.value.putInboxDefinition(inbox, {
+    expected_revision: current.value?.revision ?? null,
+    definition,
+  });
+  if (written.isErr()) {
+    return fail(
+      written.error.code === "conflict"
+        ? `inbox '${inbox}' changed between reading and writing it; nothing was written. ` +
+            `Re-run \`pulse inbox apply -f ${values.file}\`.`
+        : written.error.message,
+    );
+  }
+  process.stderr.write(
+    written.value.changed
+      ? `Applied the definition of inbox '${inbox}' (revision ${written.value.revision})\n`
+      : `The Worker already had this definition of inbox '${inbox}'; nothing was written\n`,
+  );
+
+  // Exit 1 when the trigger had to change and could not: the definition stays applied
+  const converged = await convergeCronTriggerAfterWrite(config, written.value);
+  if (converged.isErr()) return fail(converged.error.message);
+  const note = converged.value === null ? null : cronTriggerNote(converged.value);
+  if (note !== null) process.stderr.write(`${note}\n`);
+
+  writeResult(inbox, written.value.revision, written.value.changed);
 };

@@ -1,8 +1,8 @@
 /**
  * Testcases: docs/specs/testcases/cli.md §pulse inbox usage, §pulse inbox show,
- * §pulse inbox diff
- * Runs against a mock Worker ({mock}/admin/inboxes), with definition files in a temp
- * directory.
+ * §pulse inbox diff, §pulse inbox apply
+ * Runs against a mock Worker ({mock}/admin/inboxes) and a mock Cloudflare API
+ * ({mock}/cf), with definition files in a temp directory.
  */
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,6 +21,10 @@ import {
 import { mockInboxDefinitions, type MockInboxDefinitions } from "../test/mock-inbox-definitions.js";
 
 const ADMIN_TOKEN = "saved-admin-token";
+const ACCOUNT_ID = "test-account-id";
+const API_TOKEN = "test-api-token";
+
+const SCHEDULES_PATH = /^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+\/schedules$/;
 
 const profileConfig = (endpoint: string): Record<string, unknown> => ({
   worker_name: "pulse-inbox",
@@ -29,7 +33,7 @@ const profileConfig = (endpoint: string): Record<string, unknown> => ({
   credential: "saved-credential",
   encryption_key: "saved-encryption-key",
   admin_token: ADMIN_TOKEN,
-  cloudflare_account_id: "test-account-id",
+  cloudflare_account_id: ACCOUNT_ID,
   cloudflare_auth: "env",
 });
 
@@ -98,6 +102,7 @@ describe("pulse inbox usage", () => {
       expect(result.stderr).toContain("Usage: pulse inbox <subcommand>");
       expect(result.stderr).toContain("show <inbox>");
       expect(result.stderr).toContain("diff -f <file>");
+      expect(result.stderr).toContain("apply -f <file>");
     },
   );
 
@@ -117,6 +122,8 @@ describe("pulse inbox show / diff / apply", () => {
   let override: ((req: MockRequest) => MockResponse | null) | undefined;
   // Holds the definition files
   let dir: string;
+  // The Worker's Cron Triggers, as the mock Cloudflare API holds them
+  let crons: string[];
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "pulse-definitions-"));
@@ -125,11 +132,18 @@ describe("pulse inbox show / diff / apply", () => {
       initial: { ...DEFAULT_ONLY, "orca-router": ORCA_ROUTER },
     });
     override = undefined;
+    crons = ["* * * * *"];
     server = await startMockServer((req) => {
       const overridden = override?.(req);
       if (overridden) return overridden;
       const answered = definitions.handle(req);
       if (answered !== null) return answered;
+      if (SCHEDULES_PATH.test(req.path)) {
+        if (req.method === "PUT") {
+          crons = (JSON.parse(req.body) as { cron: string }[]).map((s) => s.cron);
+        }
+        return { body: { success: true, result: { schedules: crons.map((cron) => ({ cron })) } } };
+      }
       return { status: 404, body: { message: `unexpected request: ${req.method} ${req.path}` } };
     });
     config = await makeConfigDir("pulse-inbox", profileConfig(server.url));
@@ -156,6 +170,20 @@ describe("pulse inbox show / diff / apply", () => {
     await writeFile(path, typeof content === "string" ? content : JSON.stringify(content));
     return path;
   };
+
+  const apply = (args: string[], extra: Record<string, string> = {}) =>
+    runCli(["inbox", "apply", ...args], {
+      env: {
+        PULSE_CONFIG_DIR: config.configDir,
+        PULSE_CLOUDFLARE_API: `${server.url}/cf`,
+        CLOUDFLARE_API_TOKEN: API_TOKEN,
+        CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID,
+        ...extra,
+      },
+    });
+
+  const cloudflareRequests = (): MockRequest[] =>
+    server.requests.filter((r) => r.path.startsWith("/cf/"));
 
   const writes = (): MockRequest[] =>
     server.requests.filter((r) => r.method === "PUT" || r.method === "DELETE");
@@ -391,6 +419,191 @@ describe("pulse inbox show / diff / apply", () => {
 
       expect(result.code).toBe(2);
       expect(result.stderr).toContain("Could not reach the Worker");
+    });
+  });
+
+  describe("apply", () => {
+    const CI_WATCH = {
+      inbox: "ci-watch",
+      subscribe: [{ source: "github", event_types: ["push.*"] }],
+    };
+
+    it("creates an undeclared inbox with expected_revision null", async () => {
+      const result = await apply(["-f", await definitionFile(CI_WATCH)]);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe('{"inbox":"ci-watch","revision":2,"changed":true}\n');
+      expect(result.stderr).toContain("--- /dev/null\n+++ file/ci-watch\n");
+      const [put] = writes();
+      expect(writes()).toHaveLength(1);
+      expect(put!.method).toBe("PUT");
+      expect(put!.path).toBe("/admin/inboxes/ci-watch");
+      expect(put!.headers.authorization).toBe(`Bearer ${ADMIN_TOKEN}`);
+      expect(JSON.parse(put!.body)).toEqual({
+        expected_revision: null,
+        definition: { subscribe: CI_WATCH.subscribe },
+      });
+      expect(cloudflareRequests()).toEqual([]);
+    });
+
+    it("replaces the whole definition of a declared inbox, naming the revision it read", async () => {
+      const file = { inbox: "orca-router", subscribe: [], schedules: ORCA_ROUTER.schedules };
+
+      const result = await apply(["-f", await definitionFile(file)]);
+
+      expect(result.code).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        inbox: "orca-router",
+        revision: 2,
+        changed: true,
+      });
+      expect(result.stderr).toContain('-  "retention_seconds": 86400,');
+      const [put] = writes();
+      expect(writes()).toHaveLength(1);
+      expect(put!.path).toBe("/admin/inboxes/orca-router");
+      expect(JSON.parse(put!.body)).toEqual({
+        expected_revision: 1,
+        definition: { subscribe: [], schedules: ORCA_ROUTER.schedules },
+      });
+      expect(definitions.definitions()).toEqual({
+        ...DEFAULT_ONLY,
+        "orca-router": { subscribe: [], schedules: ORCA_ROUTER.schedules },
+      });
+      // 1 schedule before and after: the Cron Trigger stays
+      expect(cloudflareRequests()).toEqual([]);
+    });
+
+    it("writes nothing for the file pulse inbox show wrote", async () => {
+      const shown = await show(["orca-router"]);
+      const path = await definitionFile(shown.stdout, "orca-router.json");
+
+      const result = await apply(["-f", path]);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe('{"inbox":"orca-router","revision":1,"changed":false}\n');
+      expect(result.stderr).toContain("No changes");
+      expect(writes()).toEqual([]);
+    });
+
+    it("exits 1 telling the user to re-run when the write loses the compare-and-swap", async () => {
+      override = (req) =>
+        req.method === "PUT"
+          ? { status: 409, body: { code: "conflict", message: "revision mismatch" } }
+          : null;
+
+      const result = await apply(["-f", await definitionFile(CI_WATCH)]);
+
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("changed between reading and writing it");
+      expect(result.stderr).toContain("Re-run");
+    });
+
+    it("exits 1 with the Worker's message when the write is rejected", async () => {
+      const message = "at most 50 schedules may be declared across all inboxes";
+      override = (req) =>
+        req.method === "PUT" ? { status: 400, body: { code: "invalid_request", message } } : null;
+
+      const result = await apply(["-f", await definitionFile(CI_WATCH)]);
+
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain(message);
+    });
+
+    it.each([
+      ["no -f", async (): Promise<string[]> => []],
+      [
+        "an invalid file",
+        async (): Promise<string[]> => ["-f", await definitionFile({ ...CI_WATCH, owner: "me" })],
+      ],
+    ])("exits 1 without a request for %s", async (_case, args) => {
+      const result = await apply(await args());
+
+      expect(result.code).toBe(1);
+      expect(server.requests).toHaveLength(0);
+    });
+
+    it("exits 1 pointing to pulse setup when the profile has no admin_token", async () => {
+      const { admin_token: _dropped, ...rest } = profileConfig(server.url);
+      await replaceProfile(rest);
+
+      const result = await apply(["-f", await definitionFile(CI_WATCH)]);
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("pulse setup");
+      expect(server.requests).toHaveLength(0);
+    });
+
+    it("exits 1 telling the user to run pulse deploy on a Worker that predates definitions", async () => {
+      override = outdatedWorker;
+
+      const result = await apply(["-f", await definitionFile(CI_WATCH)]);
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("pulse deploy");
+    });
+
+    describe("Cron Trigger", () => {
+      const WITH_SCHEDULE = { ...CI_WATCH, schedules: ORCA_ROUTER.schedules };
+
+      it("registers the trigger for the instance's first schedule", async () => {
+        definitions = mockInboxDefinitions({ adminToken: ADMIN_TOKEN, initial: DEFAULT_ONLY });
+        crons = [];
+
+        const result = await apply(["-f", await definitionFile(WITH_SCHEDULE)]);
+
+        expect(result.code).toBe(0);
+        expect(crons).toEqual(["* * * * *"]);
+        expect(result.stderr).toContain("Registered the Cron Trigger");
+        expect(result.stderr).toContain("15 minutes");
+        expect(JSON.parse(result.stdout)).toEqual({
+          inbox: "ci-watch",
+          revision: 2,
+          changed: true,
+        });
+        const auth = cloudflareRequests().map((r) => r.headers.authorization);
+        expect(new Set(auth)).toEqual(new Set([`Bearer ${API_TOKEN}`]));
+      });
+
+      it("removes the trigger with the instance's last schedule", async () => {
+        const file = { inbox: "orca-router", subscribe: ORCA_ROUTER.subscribe };
+
+        const result = await apply(["-f", await definitionFile(file)]);
+
+        expect(result.code).toBe(0);
+        expect(crons).toEqual([]);
+        expect(result.stderr).toContain("Removed the Cron Trigger");
+      });
+
+      it("makes no Cloudflare request when the count stays above 0, even without credentials", async () => {
+        const result = await apply(
+          ["-f", await definitionFile({ ...ORCA_ROUTER, inbox: "orca-router", subscribe: [] })],
+          { CLOUDFLARE_API_TOKEN: "" },
+        );
+
+        expect(result.code).toBe(0);
+        expect(cloudflareRequests()).toEqual([]);
+      });
+
+      it("exits 1 with the definition applied when no Cloudflare credential is available", async () => {
+        definitions = mockInboxDefinitions({ adminToken: ADMIN_TOKEN, initial: DEFAULT_ONLY });
+        crons = [];
+
+        const result = await apply(["-f", await definitionFile(WITH_SCHEDULE)], {
+          CLOUDFLARE_API_TOKEN: "",
+        });
+
+        expect(result.code).toBe(1);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toContain("The definition is applied");
+        expect(result.stderr).toContain("pulse deploy");
+        expect(definitions.definitions()["ci-watch"]).toEqual({
+          subscribe: CI_WATCH.subscribe,
+          schedules: ORCA_ROUTER.schedules,
+        });
+        expect(crons).toEqual([]);
+      });
     });
   });
 });

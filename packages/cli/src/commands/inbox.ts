@@ -1,6 +1,6 @@
 /**
  * pulse inbox — inbox views (list / peek), management (create / update / delete), and
- * definition files (show / diff, in inbox-apply.ts). See docs/specs/cli.md §4.
+ * definition files (show / diff / apply, in inbox-apply.ts). See docs/specs/cli.md §4.
  *
  * An inbox exists by having a definition in the deployed Worker (architecture.md §3.1).
  * The management commands write one inbox's definition through the admin API, and
@@ -19,7 +19,7 @@ import { createApiClient, type ApiClient } from "../api-client.js";
 import { cronTriggerNote } from "../cloudflare.js";
 import { loadConfig, type Config } from "../config.js";
 import { convergeCronTriggerAfterWrite, type ScheduleCounts } from "../cron-trigger.js";
-import { inboxDiff, inboxShow } from "./inbox-apply.js";
+import { inboxApply, inboxDiff, inboxShow } from "./inbox-apply.js";
 
 // INBOX_NAME_PATTERN comes from @pulse/shared, the same definition the routing
 // schema and the worker's consumer API use.
@@ -37,9 +37,14 @@ Subcommands:
   show <inbox>            Print the deployed definition, as a definition file
   diff -f <file>          Compare a definition file with the deployed definition
                           (exit 0: the same, 1: different, 2: an error)
+  apply -f <file>         Make a definition file the inbox's whole definition,
+                          printing the diff first (no prompt)
 
 The definitions are stored in the Worker and written through the admin API (uses
 the profile's admin token).
+
+A definition file is one inbox's definition in JSON, named by its "inbox" key;
+\`pulse inbox show <inbox> > <file>\` writes one. Never put a secret in it.
 `;
 
 /**
@@ -63,6 +68,8 @@ export const inboxCommand = async (
       return inboxShow(rest);
     case "diff":
       return inboxDiff(rest);
+    case "apply":
+      return inboxApply(rest);
     case "list":
     case "peek":
     case "create":

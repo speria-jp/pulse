@@ -340,8 +340,8 @@ write definitions run with the schedule counts the admin API returns (`cli.md` Â
 
 ## pulse inbox usage
 
-- `pulse inbox --help` (and `-h` after a subcommand) prints a usage that lists `show` and `diff`,
-  to stderr, and exits 0, with no profile configured
+- `pulse inbox --help` (and `-h` after a subcommand) prints a usage that lists `show`, `diff` and
+  `apply`, to stderr, and exits 0, with no profile configured
 - `pulse inbox` without a subcommand, or with an unknown one, prints the usage and exits 1
 
 ## pulse inbox show
@@ -373,6 +373,32 @@ The Worker (`/admin/inboxes`) is mocked; definition files are written to a temp 
   `pulse setup`), no profile configured, a profile that does not parse, an invalid `--profile`, a
   Worker that predates inbox definitions (naming `pulse deploy`), a rejected admin token, an
   unreachable Worker, and a response the CLI cannot read
+
+## pulse inbox apply
+
+The Worker (`/admin/inboxes`) and the Cloudflare API are mocked; definition files are written to a
+temp directory.
+
+- For an undeclared inbox, writes the diff against `/dev/null` to stderr, sends
+  `PUT /admin/inboxes/{inbox}` with `expected_revision: null` and the file's definition without
+  `inbox`, and writes `{ "inbox", "revision", "changed": true }` as the only line on stdout
+- For a declared inbox, sends `expected_revision` set to the revision it read, and replaces the
+  whole definition: a deployed `retention_seconds` or `schedules` absent from the file is gone
+- Writes to that inbox only: the other inboxes' definitions are unchanged
+- A file equal to the deployed definition (as `pulse inbox show` writes it) sends no `PUT`, says
+  so on stderr, and writes `changed: false` with the current revision
+- A 409 on the write exits 1 telling the user to re-run, with nothing on stdout
+- A 400 on the write exits 1 with the Worker's message
+- An invalid file, or no `-f`, exits 1 without a request
+- A profile without `admin_token` exits 1 pointing to `pulse setup`; a Worker that predates inbox
+  definitions exits 1 naming `pulse deploy`
+- A write that declares the instance's first schedule registers the Cron Trigger with the
+  environment's credential and notes the delay; one that removes the last schedule removes it
+- A write that leaves the schedule count on the same side of 0 makes no Cloudflare request, even
+  without a credential
+- A crossing with no Cloudflare credential exits 1 saying the definition is applied and naming
+  `pulse deploy`, with nothing on stdout; the definition is written and the trigger is left as it
+  was
 
 ## pulse inbox create / update / delete
 
