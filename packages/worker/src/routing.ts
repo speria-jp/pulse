@@ -13,7 +13,6 @@
 import {
   dueSchedules,
   findSchedule,
-  inboxRetentionSeconds,
   RoutingConfigSchema,
   type DueSchedule,
   type RoutingConfig,
@@ -113,10 +112,6 @@ const parseRouting = (raw: string): RoutingConfig => {
   }
   return cached.config;
 };
-
-/** The retention an inbox's alarm applies; the default when no config is deployed. */
-export const retentionSecondsFor = (raw: string | undefined, name: string | undefined): number =>
-  inboxRetentionSeconds(raw ? parseRouting(raw) : undefined, name);
 
 /** The schedules one tick at `now` enqueues; none when no config is deployed. */
 export const dueSchedulesAt = (raw: string | undefined, now: number): DueSchedule[] =>

@@ -422,7 +422,7 @@ incremented at claim time).
 
 ### 4.6 retention / overflow
 
-`retention_seconds` is declared per inbox in the routing configuration (§3.1). `max_depth` and
+`retention_seconds` is declared in each inbox's definition (§3.1). `max_depth` and
 `overflow_policy` are specified below but not yet configurable or enforced.
 
 ```jsonc
@@ -460,11 +460,12 @@ deletes its `UNIQUE(source, source_event_id)` row, so a redelivery that arrives 
 is stored again. Two hours keeps that window well beyond any automatic redelivery. It is also longer
 than the schedule lookback window (§3.2), which relies on the same rows.
 
-The retention pass reads the deployed routing configuration on every run, so a changed
-`retention_seconds` applies from the next pass after `pulse deploy`. An inbox that is no longer
-declared (after `pulse inbox delete`) keeps draining under the default. A pass that fails, for
-example on a malformed configuration, deletes nothing, is logged, and schedules the next pass, so
-retention resumes once the configuration is fixed even in an inbox that receives no more events.
+The retention pass asks the `default` inbox's Durable Object for its inbox's definition on every
+run (the `default` inbox reads its own storage), so a changed `retention_seconds` applies from the
+next pass after it is written. An inbox that is no longer declared (after its definition is
+deleted) keeps draining under the default. A pass that fails, for example when the `default`
+inbox's Durable Object cannot be read, deletes nothing, is logged, and schedules the next pass, so
+retention resumes once the failure clears even in an inbox that receives no more events.
 
 **Catching up on schedules.** A consumer that was offline finds every schedule firing from that
 period still in its inbox, within retention. Whether to process each one or only the latest is the

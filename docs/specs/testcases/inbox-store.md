@@ -64,10 +64,13 @@ Scope: the `InboxStore` implementation inside the Inbox Durable Object. Layer: u
 - An active lease survives even past retention
 - An inbox declaring `retention_seconds` keeps an event older than the default but younger than its
   own retention, and deletes one older than its own retention
-- An inbox the deployed routing does not declare, and an inbox with no recorded name, use the
+- An inbox the inbox definitions do not declare, and an inbox with no recorded name, use the
   default retention
-- A retention pass that fails (a malformed routing configuration) deletes nothing and keeps the
-  next pass scheduled
+- A `retention_seconds` written to the definitions applies from the next pass
+- The `default` inbox's own pass reads its definition from its own storage, without a Durable
+  Object call
+- A retention pass that fails (the `default` inbox's Durable Object cannot be read) deletes
+  nothing and keeps the next pass scheduled
 - The alarm recovers expired leases without polling, clearing lease fields and re-arming for fresh pending or dead-lettered events according to the attempt cap
 - Old expired leases below or at the cap are deleted with their payloads in that pass, leaving no alarm for an empty inbox
 - Retention deletion runs via the DO Alarm even with no incoming requests

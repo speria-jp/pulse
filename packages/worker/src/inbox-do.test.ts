@@ -697,7 +697,18 @@ const grantExpiredLease = async (
 
 const named = (name: string): DurableObjectStub<InboxDO> =>
   env.INBOX.get(env.INBOX.idFromName(name));
+const control = (): DurableObjectStub<InboxDO> => named("default");
 const ageSeconds = (seconds: number) => Date.now() - seconds * 1000 - 60_000;
+
+/** A namespace whose default inbox fails every definition read. */
+const unreachableNamespace = () => ({
+  idFromName: (name: string) => env.INBOX.idFromName(name),
+  get: () => ({
+    getInboxDefinition: async () => {
+      throw new Error("default inbox unreachable (test)");
+    },
+  }),
+});
 
 describe("retention", () => {
   it.each([1, DEFAULTS.max_attempts])(
@@ -758,16 +769,34 @@ describe("retention", () => {
     expect(await stub.getEvent(id)).toBeNull();
   });
 
-  it("keeps the next pass scheduled and deletes nothing when the routing config is malformed", async () => {
-    const stub = named("retention-broken-config");
+  it("applies a retention_seconds written to the definitions from the next pass", async () => {
+    const stub = named("retention-applied");
     const { event_id: id } = await stub.enqueue(
       makeEnvelope({ source_event_id: "old" }),
       ageSeconds(DEFAULTS.retention_seconds),
     );
-    // A broken deployment: the instance reads its bindings from `env`.
+    const put = await control().putInboxDefinition("retention-applied", null, {
+      subscribe: [],
+      retention_seconds: 172800,
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await stub.getEvent(id)).not.toBeNull();
+
+    const revision = put.ok ? put.value.revision : null;
+    await control().putInboxDefinition("retention-applied", revision, { subscribe: [] });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await stub.getEvent(id)).toBeNull();
+  });
+
+  it("keeps the next pass scheduled and deletes nothing when the default inbox cannot be read", async () => {
+    const stub = named("retention-unreachable");
+    const { event_id: id } = await stub.enqueue(
+      makeEnvelope({ source_event_id: "old" }),
+      ageSeconds(DEFAULTS.retention_seconds),
+    );
     await runInDurableObject(stub, (instance) => {
       (instance as unknown as { env: Record<string, unknown> }).env = {
-        ROUTING_CONFIG: "{not json",
+        INBOX: unreachableNamespace(),
       };
     });
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -775,6 +804,27 @@ describe("retention", () => {
     error.mockRestore();
     expect(await stub.getEvent(id)).not.toBeNull();
     expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).not.toBeNull();
+  });
+
+  it("reads the default inbox's own definition without a Durable Object call", async () => {
+    const stub = control();
+    await stub.getRouting(null); // initialize before the namespace is taken away
+    const { event_id: id } = await stub.enqueue(
+      makeEnvelope({ source_event_id: "default-old" }),
+      ageSeconds(DEFAULTS.retention_seconds),
+    );
+    const original = await runInDurableObject(stub, (instance) => {
+      const target = instance as unknown as { env: Record<string, unknown> };
+      const bindings = target.env;
+      target.env = { ...bindings, INBOX: unreachableNamespace() };
+      return bindings;
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, (instance) => {
+      (instance as unknown as { env: Record<string, unknown> }).env = original;
+    });
+    expect(await stub.getEvent(id)).toBeNull();
   });
 
   it("deletes pending events past retention_seconds from both events and event_payloads", async () => {
@@ -890,8 +940,6 @@ describe("peek", () => {
 });
 
 // --- inbox definition RPCs (architecture.md §3.1) ---
-
-const control = (): DurableObjectStub<InboxDO> => named("default");
 
 describe("inbox definition RPCs", () => {
   const definition = { subscribe: [{ source: "github", event_types: ["push.*"] }] };
