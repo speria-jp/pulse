@@ -396,6 +396,34 @@ section that read or write them — `pulse inbox list`, `create`, `update` and `
   and must not drop a field it cannot represent, so such a response is an error that names both
   remedies (update the CLI, or `pulse deploy` when the Worker is the older one)
 
+**Displaying a definition.** Wherever the CLI shows an inbox definition, or compares two, it
+writes it in one normalized JSON form, the form of a definition file: the keys in the order
+`inbox`, `subscribe`, `retention_seconds`, `schedules` (and `cron`, `timezone`, `data` inside a
+schedule), a key the definition omits left out; schedule names, and the keys of every object
+inside `data`, in ascending order; arrays in their order; a two-space indent and a final newline.
+Sorting keeps a difference in key order alone, which the definitions' equality ignores
+(`api.md` §4), from showing up as a changed line.
+
+```json
+{
+  "inbox": "ci-watch",
+  "subscribe": [
+    {
+      "source": "github",
+      "event_types": [
+        "push.*"
+      ]
+    }
+  ],
+  "retention_seconds": 259200
+}
+```
+
+A comparison is a unified diff of two such displays, line by line, with three lines of context.
+Several inboxes are compared one at a time in ascending name order, an inbox whose definitions are
+equal is left out, and an inbox present on one side only is shown whole as added or removed,
+against `/dev/null`.
+
 ### 4.1 Reference
 
 ```console

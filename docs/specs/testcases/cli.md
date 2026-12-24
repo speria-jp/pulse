@@ -158,6 +158,26 @@ writes inbox definitions (`cli.md` §4).
 - A network failure is returned as a failure naming the endpoint, not thrown
 - A profile without `admin_token` gives no client, and the error names `pulse setup --name <worker>`
 
+## Definition display and diff
+
+Layer: cli (unit). The display and the diff of `cli.md` §4 ("Displaying a definition").
+
+- A definition is written with the keys `inbox`, `subscribe`, `retention_seconds`, `schedules` in
+  that order, and `cron`, `timezone`, `data` in each schedule, whatever order they arrived in, with
+  a two-space indent and a final newline
+- Schedule names and the keys of every object inside `data` are in ascending order; arrays keep
+  their order
+- Integer-like schedule names and `data` keys (`"10"`, `"9"`) are ordered as strings, not first in
+  numeric order as `JSON.stringify` would write them
+- An empty `subscribe` is written as `[]`; an omitted `retention_seconds` or `schedules` is left
+  out, and an empty `schedules` is written as `{}`
+- The display parses back to the same definition
+- Equal texts give an empty diff; a changed line gives one hunk with three lines of context;
+  against an empty text every line is added (or removed), with a `0,0` range
+- Changes more than six unchanged lines apart are separate hunks; six or fewer share one
+- Comparing sets of definitions diffs each inbox that differs in ascending name order, leaves out
+  equal ones, and shows an inbox on one side only against `/dev/null`
+
 ## Config and profiles
 
 - Reads the config of the profile specified with `--profile <name>`
