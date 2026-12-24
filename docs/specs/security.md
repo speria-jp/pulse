@@ -145,8 +145,10 @@ Credentials are split into 2 layers.
   `pulse setup` generates it locally together with the consumer credential, and injects it at
   Worker deploy time (as the `secret_text` binding `ADMIN_TOKEN` in the version upload). There is
   no period during which the Worker is publicly reachable without authentication. It protects
-  `/admin/*` (session issuance, source secret registration, status checks) and is sent only via
-  the `Authorization: Bearer` header, never in the URL.
+  `/admin/*` (session issuance, source secret registration, status checks, inbox definitions) and
+  is sent only via the `Authorization: Bearer` header, never in the URL. Writing an inbox
+  definition is a control-plane operation because it decides which events reach which inbox and
+  what a schedule enqueues; the consumer credential can read events but never change a definition.
 - **session nonce (short-lived, single-use)** — For the browser path (GitHub App Manifest flow).
   Because the browser path structurally requires placing a value in the URL, a disposable value is
   used in place of a long-lived credential. The CLI issues it via `POST /admin/sessions`, and the

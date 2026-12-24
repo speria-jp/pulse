@@ -218,7 +218,60 @@ has a separate creation endpoint for an organization (see `GET /connect/github` 
 Confirms deploy propagation. Returns the `DEPLOY_ID` injected at deploy time; the CLI polls until
 the ID it injected is returned.
 
-- Response: `{ "deploy_id": string | null }`
+- Response: `{ "deploy_id": string | null, "inbox_definitions": true }`
+- `inbox_definitions` says the Worker serves the inbox definition endpoints below. A Worker that
+  predates them omits it, and answers those paths with 401 rather than 404: a path the admin
+  router does not match falls through to the consumer API, whose credential the admin token is
+  not. A client that gets a 401 from one of them reads this endpoint to tell an outdated Worker
+  from an invalid token
+
+### GET /admin/inboxes
+
+Returns every inbox definition (`architecture.md` §3.1).
+
+- Response: `{ "revision": number, "inboxes": { [inbox]: { "revision": number, "definition": InboxConfig } } }`.
+  The top-level `revision` is the instance's: it changes on every write and every delete. Each
+  inbox's `revision` is the instance revision of the write that last changed it
+- `InboxConfig` is `{ "subscribe": SubscribeRule[], "retention_seconds"?: number, "schedules"?: { [name]: Schedule } }`
+  (`architecture.md` §3.1, §3.2). A definition is stored and returned as it was parsed, so an
+  omitted `subscribe` reads back as `[]`
+
+### GET /admin/inboxes/{inbox}
+
+- Response: `{ "inbox": string, "revision": number, "definition": InboxConfig }`
+- An inbox name that fails the inbox name pattern returns 400 (as on every endpoint below); an
+  undeclared inbox returns 404 `not_found`
+
+### PUT /admin/inboxes/{inbox}
+
+Creates an inbox definition, or replaces it whole.
+
+- body: `{ "expected_revision": number | null, "definition": InboxConfig }`. `expected_revision` is
+  required; `null` means "the inbox is not declared yet"
+- A body that does not parse, or a `definition` the schema rejects, returns 400. The message names
+  the field and the constraint, never the value (§1); a schedule name is caller-chosen, so it
+  appears as `*` (`definition.schedules.*.cron`). A write that would declare more than 50 schedules
+  across the instance returns 400
+- An `expected_revision` that is not the inbox's current revision (`null` when it is not declared)
+  returns 409 `conflict`, and writes nothing. This is checked before the definitions are compared,
+  so an identical definition with a stale revision is still a 409
+- A definition equal to the current one is not written, and leaves every revision unchanged
+  (`changed: false`). Equality ignores key order and compares arrays in order; an omitted
+  `retention_seconds` and an explicit one equal to the default are different definitions
+- Response: 200 `{ "inbox": string, "revision": number, "changed": boolean, "schedule_count_before": number, "schedule_count_after": number }`.
+  `revision` is the inbox's revision after the call. The schedule counts are across the instance,
+  so a caller can tell when the instance gained its first schedule or lost its last
+
+### DELETE /admin/inboxes/{inbox}
+
+Deletes an inbox definition. There is no compare-and-swap: deleting is an explicit operation.
+
+- An undeclared inbox returns 404 `not_found`
+- Stored events are not deleted. Nothing routes to the inbox any more, the consumer API answers it
+  with 404 within 60 seconds (§3), and retention drains what is left under the default
+  (`architecture.md` §4.6)
+- Response: 200 `{ "inbox": string, "revision": number, "schedule_count_before": number, "schedule_count_after": number }`.
+  `revision` is the instance's revision after the delete
 
 ### GET /admin/sources/{source}/status
 

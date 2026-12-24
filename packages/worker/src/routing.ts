@@ -10,9 +10,14 @@
  * last revision it received, so the Durable Object sends, and the isolate parses, each
  * revision once.
  */
-import { RoutingConfigSchema, type RoutingConfig } from "@pulse/shared";
+import { INBOX_NAME_MAX_LENGTH, RoutingConfigSchema, type RoutingConfig } from "@pulse/shared";
 import type { InboxDO } from "./inbox-do.js";
 import { CONTROL_INBOX, type RoutingSnapshot } from "./inbox-definitions.js";
+
+/** The 400 message for a name that fails `InboxNameSchema`, which it does not echo. */
+export const INVALID_INBOX_NAME_MESSAGE =
+  `inbox must be at most ${INBOX_NAME_MAX_LENGTH} characters of letters, digits, ` +
+  `hyphen, or underscore, and start with a letter or digit`;
 
 /** The definitions this isolate last received, and when. */
 export type CachedRouting = { revision: number; config: RoutingConfig; fetchedAt: number };

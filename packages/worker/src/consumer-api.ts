@@ -23,12 +23,11 @@ import {
   ListAvailableRequestSchema,
   PeekRequestSchema,
   InboxNameSchema,
-  INBOX_NAME_MAX_LENGTH,
   MAX_BATCH,
   MAX_LEASE_DURATION_SECONDS,
   MAX_RETRY_DELAY_SECONDS,
 } from "@pulse/shared";
-import { isDeclaredInbox } from "./routing.js";
+import { INVALID_INBOX_NAME_MESSAGE, isDeclaredInbox } from "./routing.js";
 import { errorResponse } from "./error-status.js";
 
 type Bindings = {
@@ -60,10 +59,6 @@ const FIELD_CONSTRAINTS: Record<string, string> = {
 };
 
 const GENERIC_INVALID_BODY = "the request body does not match the expected shape";
-
-export const INVALID_INBOX_NAME_MESSAGE =
-  `inbox must be at most ${INBOX_NAME_MAX_LENGTH} characters of letters, digits, ` +
-  `hyphen, or underscore, and start with a letter or digit`;
 
 export const UNKNOWN_INBOX_MESSAGE = "the requested inbox is not declared in this instance";
 
