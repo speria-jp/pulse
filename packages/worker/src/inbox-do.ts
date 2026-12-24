@@ -1,7 +1,22 @@
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULTS } from "@pulse/shared";
-import type { Envelope, LeasedEvent, EventStatus, GithubOwnerType } from "@pulse/shared";
+import type {
+  Envelope,
+  LeasedEvent,
+  EventStatus,
+  GithubOwnerType,
+  InboxConfig,
+} from "@pulse/shared";
 import { timingSafeEqual } from "./auth.js";
+import {
+  CONTROL_INBOX,
+  InboxDefinitionStore,
+  type DeleteInboxDefinitionResult,
+  type PutInboxDefinitionResult,
+  type RoutingSnapshot,
+  type RpcInboxDefinitionEntry,
+  type RpcInboxDefinitionList,
+} from "./inbox-definitions.js";
 import { retentionSecondsFor } from "./routing.js";
 
 const INIT_SQL = `
@@ -110,6 +125,7 @@ export class InboxDO extends DurableObject<Env> {
   private initialized = false;
   private nameRecorded = false;
   private sql: SqlStorage;
+  private definitionStore: InboxDefinitionStore | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -641,6 +657,72 @@ export class InboxDO extends DurableObject<Env> {
   async getEncryptedWebhookSecret(source: string): Promise<string | null> {
     const val = await this.ctx.storage.get<string>(`webhook_secret:${source}`);
     return val ?? null;
+  }
+
+  // --- inbox definitions (architecture.md §3.1) ---
+  //
+  // Only the `default` inbox's Durable Object holds them. Each RPC method below checks
+  // that first: a router that took a stub for the wrong name would otherwise initialize
+  // a second, empty registry in that inbox's storage, and the consumer router's RPC
+  // surface test gives every name the same stub, so it cannot catch that mistake. The
+  // check sits on the RPC entry points only; the default inbox's own retention pass
+  // reads the store directly, without a name to check (an alarm may not carry one).
+
+  private definitions(): InboxDefinitionStore {
+    this.definitionStore ??= new InboxDefinitionStore(this.ctx.storage, this.env["ROUTING_CONFIG"]);
+    return this.definitionStore;
+  }
+
+  private assertControlInbox(): void {
+    if (this.ctx.id.name !== CONTROL_INBOX) {
+      throw new Error("inbox definitions are held only by the default inbox's Durable Object");
+    }
+  }
+
+  /**
+   * Everything ingress needs before verifying a signature, in one round trip: the
+   * source's encrypted webhook secret and the routing snapshot for the revision the
+   * calling isolate holds.
+   */
+  async getIngressContext(
+    source: string,
+    knownRevision: number | null,
+  ): Promise<{ encryptedSecret: string | null; routing: RoutingSnapshot }> {
+    this.assertControlInbox();
+    return {
+      encryptedSecret: await this.getEncryptedWebhookSecret(source),
+      routing: await this.definitions().routing(knownRevision),
+    };
+  }
+
+  /** The routing snapshot. Read-only and secret-free: the consumer router calls it. */
+  async getRouting(knownRevision: number | null): Promise<RoutingSnapshot> {
+    this.assertControlInbox();
+    return this.definitions().routing(knownRevision);
+  }
+
+  async getInboxDefinition(name: string): Promise<RpcInboxDefinitionEntry | null> {
+    this.assertControlInbox();
+    return this.definitions().get(name);
+  }
+
+  async listInboxDefinitions(): Promise<RpcInboxDefinitionList> {
+    this.assertControlInbox();
+    return this.definitions().list();
+  }
+
+  async putInboxDefinition(
+    name: string,
+    expectedRevision: number | null,
+    definition: InboxConfig,
+  ): Promise<DOResult<PutInboxDefinitionResult>> {
+    this.assertControlInbox();
+    return this.definitions().put(name, expectedRevision, definition);
+  }
+
+  async deleteInboxDefinition(name: string): Promise<DOResult<DeleteInboxDefinitionResult>> {
+    this.assertControlInbox();
+    return this.definitions().delete(name);
   }
 
   // --- retention ---

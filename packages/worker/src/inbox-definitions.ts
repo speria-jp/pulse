@@ -21,6 +21,7 @@ import {
   type InboxDefinitionEntry,
   type InboxDefinitionListResponse,
   type RoutingConfig,
+  type Schedule,
 } from "@pulse/shared";
 import type { DOResult } from "./inbox-do.js";
 import { sourceAdapters } from "./registry.js";
@@ -54,6 +55,24 @@ export type DeleteInboxDefinitionResult = {
   revision: number;
   schedule_count_before: number;
   schedule_count_after: number;
+};
+
+/**
+ * An inbox definition as Durable Object RPC carries it. The stub types cannot map the
+ * recursive JSON type of a schedule's `data` (tsc stops with TS2589), and they turn
+ * `unknown` into `never`, so `data` crosses as "any value but undefined". A stored
+ * definition is assignable to this as is; a reader that passes a definition on parses
+ * it with the shared schemas first.
+ */
+export type RpcInboxConfig = Omit<InboxConfig, "schedules"> & {
+  schedules?: Record<string, Omit<Schedule, "data"> & { data?: NonNullable<unknown> | null }>;
+};
+
+export type RpcInboxDefinitionEntry = { revision: number; definition: RpcInboxConfig };
+
+export type RpcInboxDefinitionList = {
+  revision: number;
+  inboxes: Record<string, RpcInboxDefinitionEntry>;
 };
 
 type Loaded = InboxDefinitionListResponse & { config: string };

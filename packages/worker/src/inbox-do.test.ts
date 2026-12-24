@@ -888,3 +888,69 @@ describe("peek", () => {
     expect(available[0]!.status).toBe("pending");
   });
 });
+
+// --- inbox definition RPCs (architecture.md §3.1) ---
+
+const control = (): DurableObjectStub<InboxDO> => named("default");
+
+describe("inbox definition RPCs", () => {
+  const definition = { subscribe: [{ source: "github", event_types: ["push.*"] }] };
+
+  it("serve the definitions the default inbox initialized from the Worker's binding", async () => {
+    expect(await control().getInboxDefinition("retention-long")).toEqual({
+      revision: 1,
+      definition: { subscribe: [], retention_seconds: 172800 },
+    });
+    const list = await control().listInboxDefinitions();
+    expect(Object.keys(list.inboxes)).toEqual(
+      expect.arrayContaining(["default", "retention-long"]),
+    );
+  });
+
+  it("write and delete one inbox's definition", async () => {
+    const put = await control().putInboxDefinition("rpc-roundtrip", null, definition);
+    expect(put).toMatchObject({ ok: true, value: { changed: true } });
+    expect(await control().getInboxDefinition("rpc-roundtrip")).toMatchObject({ definition });
+
+    const deleted = await control().deleteInboxDefinition("rpc-roundtrip");
+    expect(deleted).toMatchObject({ ok: true });
+    expect(await control().getInboxDefinition("rpc-roundtrip")).toBeNull();
+  });
+
+  it("return the secret and the routing snapshot together for ingress", async () => {
+    const before = await control().getIngressContext("sentry", null);
+    expect(before.encryptedSecret).toBeNull();
+
+    await control().saveWebhookSecret("sentry", "encrypted-secret");
+    const { revision } = await control().getRouting(null);
+    expect(await control().getIngressContext("sentry", revision)).toEqual({
+      encryptedSecret: "encrypted-secret",
+      routing: { revision },
+    });
+  });
+
+  it.each([
+    ["a named inbox", () => named("not-the-control-inbox")],
+    ["an unnamed one", getStub],
+  ])("throw in the Durable Object of %s and leave nothing there", async (_label, stubOf) => {
+    const stub = stubOf();
+    // `async` hands `expect` a native promise: inspecting the RPC promise itself would
+    // send pipelined calls for every property read, each one an unhandled rejection.
+    const calls: Array<() => Promise<unknown>> = [
+      async () => stub.getIngressContext("github", null),
+      async () => stub.getRouting(null),
+      async () => stub.getInboxDefinition("default"),
+      async () => stub.listInboxDefinitions(),
+      async () => stub.putInboxDefinition("default", 1, definition),
+      async () => stub.deleteInboxDefinition("default"),
+    ];
+    for (const call of calls) {
+      await expect(call()).rejects.toThrow(/default inbox's Durable Object/);
+    }
+
+    const keys = await runInDurableObject(stub, async (_, state) => [
+      ...(await state.storage.list({ prefix: "routing:" })).keys(),
+    ]);
+    expect(keys).toEqual([]);
+  });
+});

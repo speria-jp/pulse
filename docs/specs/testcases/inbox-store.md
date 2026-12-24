@@ -105,3 +105,10 @@ Against real Durable Object storage, with the `ROUTING_CONFIG` binding passed in
   returns `not_found`
 - An inherited key (`constructor`) is not a declared inbox
 - A stored definition that does not validate makes the read throw
+- The `default` inbox's Durable Object initializes from the Worker's `ROUTING_CONFIG` binding and
+  serves the definitions through its RPC methods (`getRouting`, `getInboxDefinition`,
+  `listInboxDefinitions`, `putInboxDefinition`, `deleteInboxDefinition`)
+- `getIngressContext` returns the source's encrypted webhook secret (null when none is stored)
+  together with the routing snapshot for the known revision
+- Every one of those RPC methods throws in any other Durable Object — a named inbox's and an
+  unnamed one's — and leaves no definition in its storage
