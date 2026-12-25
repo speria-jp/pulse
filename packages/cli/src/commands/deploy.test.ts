@@ -342,6 +342,29 @@ describe("pulse deploy", () => {
       expect(result.stderr).not.toContain("differs");
     });
 
+    it("keeps a profile field written while the deploy ran when it removes routing", async () => {
+      // `pulse connect` saving `github_owner` while the deploy waits on the Worker
+      const profileFile = (): string =>
+        join(config.configDir, "profiles", "pulse-deployed", "config.json");
+      const handler = cloudflareHandler();
+      server.setHandler(async (req) => {
+        if (req.method === "GET" && req.path === "/admin/inboxes") {
+          const profile = JSON.parse(await readFile(profileFile(), "utf-8")) as object;
+          await writeFile(profileFile(), JSON.stringify({ ...profile, github_owner: "octo-org" }));
+        }
+        return handler(req);
+      });
+      config = await makeConfigDir("pulse-deployed", withRouting(server.url, SCHEDULED_ROUTING));
+
+      const result = await runCli(["deploy"], { env: deployEnv(server, config.configDir) });
+
+      expect(result.code).toBe(0);
+      expect(await readProfile(config.configDir)).toEqual({
+        ...deployedProfileConfig(server.url),
+        github_owner: "octo-org",
+      });
+    });
+
     it("warns with a per-inbox diff when the profile's routing differs from the deployed one", async () => {
       server.setHandler(
         cloudflareHandler({

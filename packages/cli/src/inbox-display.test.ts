@@ -148,6 +148,30 @@ describe("unifiedDiff", () => {
     );
   });
 
+  it("diffs two 20,000-line texts that differ in one middle line", () => {
+    // A table over every pair of lines would hold 400 million cells
+    const lines = Array.from({ length: 20_000 }, (_, i) => `line ${i + 1}`);
+    const before = lines.join("\n") + "\n";
+    const after = lines.with(9_999, "changed").join("\n") + "\n";
+
+    expect(unifiedDiff(before, after, labels)).toBe(
+      [
+        "--- a",
+        "+++ b",
+        "@@ -9997,7 +9997,7 @@",
+        " line 9997",
+        " line 9998",
+        " line 9999",
+        "-line 10000",
+        "+changed",
+        " line 10001",
+        " line 10002",
+        " line 10003",
+        "",
+      ].join("\n"),
+    );
+  });
+
   it("splits changes more than six unchanged lines apart into separate hunks", () => {
     const lines = Array.from({ length: 20 }, (_, i) => String(i + 1));
     const before = lines.join("\n") + "\n";

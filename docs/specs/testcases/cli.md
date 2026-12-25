@@ -86,6 +86,8 @@ The Cloudflare API is mocked.
 - Removes `routing` from the profile once that read succeeded, leaving every other field as it
   was, and says the definitions live in the Worker (`pulse inbox show`); no warning when the
   deployed definitions match it
+- A field another command wrote to the profile while the deploy ran (`github_owner` from
+  `pulse connect`) is kept when `routing` is removed
 - When they differ, warns that the deployed definitions are in effect and the profile's routing
   is not used, with a unified diff per differing inbox in ascending name order (an inbox only in
   the profile against `/dev/null`), and still removes `routing`
@@ -205,6 +207,8 @@ Layer: cli (unit). The display and the diff of `cli.md` §4 ("Displaying a defin
 - Equal texts give an empty diff; a changed line gives one hunk with three lines of context;
   against an empty text every line is added (or removed), with a `0,0` range
 - Changes more than six unchanged lines apart are separate hunks; six or fewer share one
+- Two texts of about 20,000 lines that differ in one middle line give the same one-hunk diff,
+  quickly: unchanged leading and trailing lines are not compared pairwise
 - Comparing sets of definitions diffs each inbox that differs in ascending name order, leaves out
   equal ones, and shows an inbox on one side only against `/dev/null`
 

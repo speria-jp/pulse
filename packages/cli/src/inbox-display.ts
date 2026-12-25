@@ -128,7 +128,7 @@ const linesOf = (text: string): string[] => {
 };
 
 /** The edit script of a longest common subsequence, deletions before insertions. */
-const editScript = (a: string[], b: string[]): DiffLine[] => {
+const lcsScript = (a: string[], b: string[]): DiffLine[] => {
   // common[i][j]: the LCS length of a[i..] and b[j..]
   const common = Array.from({ length: a.length + 1 }, () =>
     Array.from<number>({ length: b.length + 1 }).fill(0),
@@ -158,6 +158,29 @@ const editScript = (a: string[], b: string[]): DiffLine[] => {
     }
   }
   return script;
+};
+
+const unchanged = (lines: string[]): DiffLine[] => lines.map((text) => ({ op: " ", text }));
+
+/**
+ * `lcsScript` over only the lines between the unchanged leading and trailing ones. Its
+ * table is quadratic in the lines it compares, and a definition can run to many
+ * thousands of lines (`data`); most edits change a few lines in the middle.
+ */
+const editScript = (a: string[], b: string[]): DiffLine[] => {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  return [
+    ...unchanged(a.slice(0, start)),
+    ...lcsScript(a.slice(start, endA), b.slice(start, endB)),
+    ...unchanged(a.slice(endA)),
+  ];
 };
 
 /** `start,length` of a hunk side; an empty side names the line before it. */

@@ -6,7 +6,7 @@
 import { countSchedules, type InboxConfig } from "@pulse/shared";
 import { createAdminClient } from "./admin-api.js";
 import { cronTriggerNote, syncCronTrigger } from "./cloudflare.js";
-import { saveConfig, type Config } from "./config.js";
+import { loadConfig, saveConfig, type Config } from "./config.js";
 import { diffInboxDefinitions } from "./inbox-display.js";
 
 export type DeployReporter = { info: (message: string) => void; warn: (message: string) => void };
@@ -14,7 +14,7 @@ export type DeployReporter = { info: (message: string) => void; warn: (message: 
 export const convergeAfterDeploy = async (options: {
   command: "deploy" | "setup";
   profileName: string;
-  /** The profile as it is on disk */
+  /** The profile the deploy started from: its `routing` is what the upload injected */
   config: Config;
   endpoint: string;
   adminToken: string;
@@ -54,7 +54,10 @@ export const convergeAfterDeploy = async (options: {
           diff,
       );
     }
-    const { routing: _legacy, ...rest } = config;
+    // Read the profile again rather than saving `config`: another command may have
+    // written it while the Worker uploaded and propagated (`pulse connect` saving
+    // `github_owner`), and saving the copy read at the start would undo that
+    const { routing: _legacy, ...rest } = await loadConfig(profileName);
     await saveConfig(profileName, rest);
     report.info(
       "Removed `routing` from the profile: inbox definitions live in the Worker now " +
