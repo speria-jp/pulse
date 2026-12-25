@@ -6,6 +6,7 @@
 export type ErrorCode =
   | "not_found"
   | "lease_conflict"
+  | "conflict"
   | "unauthorized"
   | "forbidden"
   | "invalid_request"

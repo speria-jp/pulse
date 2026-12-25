@@ -1,8 +1,23 @@
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULTS } from "@pulse/shared";
-import type { Envelope, LeasedEvent, EventStatus, GithubOwnerType } from "@pulse/shared";
+import type {
+  Envelope,
+  LeasedEvent,
+  EventStatus,
+  GithubOwnerType,
+  InboxConfig,
+} from "@pulse/shared";
 import { timingSafeEqual } from "./auth.js";
-import { retentionSecondsFor } from "./routing.js";
+import {
+  CONTROL_INBOX,
+  InboxDefinitionStore,
+  type DeleteInboxDefinitionResult,
+  type PutInboxDefinitionResult,
+  type RoutingSnapshot,
+  type RpcInboxDefinitionEntry,
+  type RpcInboxDefinitionList,
+} from "./inbox-definitions.js";
+import { controlStub } from "./routing.js";
 
 const INIT_SQL = `
 CREATE TABLE IF NOT EXISTS events (
@@ -48,7 +63,13 @@ const generateLeaseId = (): string => `lease_${crypto.randomUUID().replace(/-/g,
 
 export type DOResult<T> =
   | { ok: true; value: T }
-  | { ok: false; error: { code: "not_found" | "lease_conflict"; message: string } };
+  | {
+      ok: false;
+      error: {
+        code: "not_found" | "lease_conflict" | "conflict" | "invalid_request";
+        message: string;
+      };
+    };
 
 export type EnqueueResult = {
   event_id: string;
@@ -98,12 +119,17 @@ export type AdminSessionVerification =
   | { valid: true; expected_owner: string; owner_type: GithubOwnerType }
   | { valid: false };
 
-type Env = Record<string, unknown>;
+type Env = {
+  INBOX: DurableObjectNamespace<InboxDO>;
+  // Read once, to initialize the inbox definitions (architecture.md §3.1)
+  ROUTING_CONFIG?: unknown;
+};
 
 export class InboxDO extends DurableObject<Env> {
   private initialized = false;
   private nameRecorded = false;
   private sql: SqlStorage;
+  private definitionStore: InboxDefinitionStore | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -637,6 +663,72 @@ export class InboxDO extends DurableObject<Env> {
     return val ?? null;
   }
 
+  // --- inbox definitions (architecture.md §3.1) ---
+  //
+  // Only the `default` inbox's Durable Object holds them. Each RPC method below checks
+  // that first: a router that took a stub for the wrong name would otherwise initialize
+  // a second, empty registry in that inbox's storage, and the consumer router's RPC
+  // surface test gives every name the same stub, so it cannot catch that mistake. The
+  // check sits on the RPC entry points only; the default inbox's own retention pass
+  // reads the store directly, without a name to check (an alarm may not carry one).
+
+  private definitions(): InboxDefinitionStore {
+    this.definitionStore ??= new InboxDefinitionStore(this.ctx.storage, this.env.ROUTING_CONFIG);
+    return this.definitionStore;
+  }
+
+  private assertControlInbox(): void {
+    if (this.ctx.id.name !== CONTROL_INBOX) {
+      throw new Error("inbox definitions are held only by the default inbox's Durable Object");
+    }
+  }
+
+  /**
+   * Everything ingress needs before verifying a signature, in one round trip: the
+   * source's encrypted webhook secret and the routing snapshot for the revision the
+   * calling isolate holds.
+   */
+  async getIngressContext(
+    source: string,
+    knownRevision: number | null,
+  ): Promise<{ encryptedSecret: string | null; routing: RoutingSnapshot }> {
+    this.assertControlInbox();
+    return {
+      encryptedSecret: await this.getEncryptedWebhookSecret(source),
+      routing: await this.definitions().routing(knownRevision),
+    };
+  }
+
+  /** The routing snapshot. Read-only and secret-free: the consumer router calls it. */
+  async getRouting(knownRevision: number | null): Promise<RoutingSnapshot> {
+    this.assertControlInbox();
+    return this.definitions().routing(knownRevision);
+  }
+
+  async getInboxDefinition(name: string): Promise<RpcInboxDefinitionEntry | null> {
+    this.assertControlInbox();
+    return this.definitions().get(name);
+  }
+
+  async listInboxDefinitions(): Promise<RpcInboxDefinitionList> {
+    this.assertControlInbox();
+    return this.definitions().list();
+  }
+
+  async putInboxDefinition(
+    name: string,
+    expectedRevision: number | null,
+    definition: InboxConfig,
+  ): Promise<DOResult<PutInboxDefinitionResult>> {
+    this.assertControlInbox();
+    return this.definitions().put(name, expectedRevision, definition);
+  }
+
+  async deleteInboxDefinition(name: string): Promise<DOResult<DeleteInboxDefinitionResult>> {
+    this.assertControlInbox();
+    return this.definitions().delete(name);
+  }
+
   // --- retention ---
 
   /**
@@ -659,7 +751,7 @@ export class InboxDO extends DurableObject<Env> {
   /**
    * The alarm is an exception boundary (conventions.md §1.3). Cloudflare retries a
    * throwing alarm at most six times, and only an enqueue arms a new one, so a failure
-   * that outlasts the retries — a broken `ROUTING_CONFIG`, say — would end retention
+   * that outlasts the retries — the default inbox failing to answer, say — would end retention
    * and lease recovery for good on an inbox that receives nothing more. The failure is
    * logged and the next pass scheduled instead, as Cloudflare recommends.
    */
@@ -679,16 +771,27 @@ export class InboxDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * The retention this inbox's pass applies, asked for on every pass so that a written
+   * `retention_seconds` applies from the next one (architecture.md §4.6). The default
+   * inbox reads its own store: it holds the definitions, and its alarm may run without
+   * a name for the RPC guard to check.
+   */
+  private async retentionSecondsOf(name: string | undefined): Promise<number> {
+    if (name === undefined) return DEFAULTS.retention_seconds;
+    const entry =
+      name === CONTROL_INBOX
+        ? await this.definitions().get(name)
+        : await controlStub(this.env.INBOX).getInboxDefinition(name);
+    return entry?.definition.retention_seconds ?? DEFAULTS.retention_seconds;
+  }
+
   private async runRetentionPass(): Promise<void> {
     this.ensureSchema();
     const now = Date.now();
     this.recoverExpiredLeases(now);
     const name = this.ctx.id.name ?? (await this.ctx.storage.get<string>(INBOX_NAME_KEY));
-    const routing = this.env["ROUTING_CONFIG"];
-    const retentionSeconds = retentionSecondsFor(
-      typeof routing === "string" ? routing : undefined,
-      name,
-    );
+    const retentionSeconds = await this.retentionSecondsOf(name);
     const cutoff = now - retentionSeconds * 1000;
 
     // Delete payloads explicitly instead of relying on the FK ON DELETE CASCADE,

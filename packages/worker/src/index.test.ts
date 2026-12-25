@@ -87,20 +87,18 @@ describe("fail-closed guard (missing required secrets)", () => {
 
 describe("scheduled handler", () => {
   it("fires the schedules due at the tick's scheduledTime", async () => {
-    const routing = {
-      inboxes: {
-        "entry-scheduled": {
-          schedules: { weekly_report: { cron: "0 0 * * 1", timezone: "UTC" } },
-        },
-      },
-    };
+    const control = env.INBOX.get(env.INBOX.idFromName("default"));
+    await control.putInboxDefinition("entry-scheduled", null, {
+      subscribe: [],
+      schedules: { weekly_report: { cron: "0 0 * * 1", timezone: "UTC" } },
+    });
     const controller = createScheduledController({
       scheduledTime: Date.parse("2026-12-21T00:00:00Z"),
       cron: "* * * * *",
     });
     const ctx = createExecutionContext();
 
-    worker.scheduled(controller, { ...makeEnv({}), ROUTING_CONFIG: JSON.stringify(routing) }, ctx);
+    worker.scheduled(controller, makeEnv({}), ctx);
     await waitOnExecutionContext(ctx);
 
     const events = await env.INBOX.get(env.INBOX.idFromName("entry-scheduled")).peek({});

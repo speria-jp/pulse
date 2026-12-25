@@ -12,8 +12,9 @@ export default defineConfig({
           CONSUMER_CREDENTIAL: "test-consumer-cred",
           ENCRYPTION_KEY: "test-encryption-key-32chars-xxxx",
           DEPLOY_ID: "test-deploy-id",
-          // The routing config InboxDO reads for per-inbox retention (architecture.md §4.6).
-          // Routers under test are given their own env objects and do not see this binding.
+          // The binding the default inbox's Durable Object initializes its inbox definitions
+          // from (architecture.md §3.1). Every test file starts with empty storage, so its
+          // default Durable Object initializes from this on first use.
           ROUTING_CONFIG: JSON.stringify({
             inboxes: {
               default: { subscribe: [{ source: "github", event_types: ["*"] }] },

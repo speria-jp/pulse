@@ -6,6 +6,7 @@
  * with the manual trigger (api.md §4).
  */
 import {
+  dueSchedules,
   EnvelopeSchema,
   SCHEDULE_SOURCE,
   toScheduleTimestamp,
@@ -14,11 +15,10 @@ import {
   type Schedule,
 } from "@pulse/shared";
 import type { InboxDO } from "./inbox-do.js";
-import { dueSchedulesAt } from "./routing.js";
+import { readCurrentRouting } from "./routing.js";
 
 export type ScheduleEnv = {
   INBOX: DurableObjectNamespace<InboxDO>;
-  ROUTING_CONFIG?: string;
 };
 
 export type ScheduleFiring = {
@@ -51,15 +51,15 @@ export const buildScheduleEnvelope = (firing: ScheduleFiring): Envelope => {
 };
 
 /**
- * The schedules due at `now`. A routing configuration that does not parse fails the
- * whole tick. `scheduled()` has no `onError` boundary as `fetch` does (conventions.md
- * §1.3), so the failure is logged here, as the retention pass logs its own, and then
- * rethrown so the invocation still fails.
+ * The schedules due at `now`, from the definitions the default inbox holds now.
+ * Definitions that cannot be read fail the whole tick. `scheduled()` has no `onError`
+ * boundary as `fetch` does (conventions.md §1.3), so the failure is logged here, as the
+ * retention pass logs its own, and then rethrown so the invocation still fails.
  */
-const dueAt = (env: ScheduleEnv, now: number): DueSchedule[] => {
+const dueAt = async (env: ScheduleEnv, now: number): Promise<DueSchedule[]> => {
   // try-ok: logs and rethrows; nothing is swallowed (see above)
   try {
-    return dueSchedulesAt(env.ROUTING_CONFIG, now);
+    return dueSchedules(await readCurrentRouting(env.INBOX, now), now);
   } catch (err) {
     console.error(
       JSON.stringify({
@@ -83,7 +83,7 @@ const dueAt = (env: ScheduleEnv, now: number): DueSchedule[] => {
  * `{name}:{scheduled_at}` dedup key makes that retry write only what is missing.
  */
 export const fireDueSchedules = async (env: ScheduleEnv, now: number): Promise<void> => {
-  const due = dueAt(env, now);
+  const due = await dueAt(env, now);
   const settled = await Promise.allSettled(
     due.map(async ({ inbox, name, schedule, scheduled_at }) => {
       const envelope = buildScheduleEnvelope({

@@ -41,7 +41,30 @@ Setup is CLI-driven (`pulse setup`); see [cli.md](cli.md) for the CLI-side tests
 
 ## GET /admin/status
 
-- Returns the injected `DEPLOY_ID` (for confirming deploy propagation)
+- Returns the injected `DEPLOY_ID` (for confirming deploy propagation) and `inbox_definitions: true`
+
+## Inbox definitions (`/admin/inboxes`)
+
+- `GET /admin/inboxes` returns every definition with its revision, and the instance revision; on
+  a fresh instance that is what the routing binding declares, at revision 1
+- `PUT` with `expected_revision: null` creates a definition: 200 with `changed: true`, and
+  `GET /admin/inboxes/{inbox}` then returns it at the returned revision, with an omitted
+  `subscribe` read back as `[]`
+- `PUT` with the current revision replaces the definition; the instance revision follows
+- `PUT` with a stale revision, or with `null` for a declared inbox, returns 409 `conflict` and
+  changes nothing, even when the definition is identical
+- `PUT` of the current definition with its keys in another order returns `changed: false` and
+  keeps the revision
+- `PUT` reports the instance's schedule counts before and after the write
+- `PUT` with a definition the schema rejects returns 400 naming the field, with a schedule name
+  replaced by `*` and the rejected value not echoed; a body that is not JSON, and a missing
+  `expected_revision`, return 400
+- `PUT` that would declare more than 50 schedules across the instance returns 400
+- `DELETE` returns 200 with the instance revision and the schedule counts; `GET` then returns 404,
+  and the inbox's stored events are still there
+- `GET` and `DELETE` of an undeclared inbox, `constructor` included, return 404 `not_found`
+- An invalid inbox name returns 400 on `GET`, `PUT` and `DELETE`
+- Without the admin token, every inbox definition endpoint returns 401
 
 ## GET /admin/sources/:source/status
 
@@ -85,8 +108,9 @@ Setup is CLI-driven (`pulse setup`); see [cli.md](cli.md) for the CLI-side tests
   `{ inbox, schedule, event_id, scheduled_at }` naming the stored event
 - Every call stores a new event
 - An undeclared inbox, an undeclared schedule, an inbox without schedules, and an inherited key
-  (`constructor`, `toString`) return 404 without touching a Durable Object
-- Without a deployed routing config, returns 404
+  (`constructor`, `toString`) return 404 without enqueueing
+- A schedule written to the inbox definitions can be fired at once, and returns 404 once its
+  definition is deleted
 - Without the admin token, returns 401
 
 ## GET /connect/github (Manifest flow entry page)

@@ -62,12 +62,14 @@ signature to verify. What takes its place:
 
 - Only the Worker creates them. The source name `schedule` is reserved and never registered as a
   webhook adapter, so no request to `/webhook/*` can produce an event with that source. The manual
-  trigger (`api.md` §4) requires the admin token and fires only a schedule the deployed
-  configuration declares
-- A schedule's `data` is part of the routing configuration, which is deployed as a **plain text
-  binding**: anyone who can view the Worker's settings in the Cloudflare dashboard can read it.
-  **It must never contain a secret.** A consumer that needs a token keeps it in its own local
-  environment
+  trigger (`api.md` §4) requires the admin token and fires only a schedule an inbox definition
+  declares
+- A schedule's `data` is part of its inbox's definition, which is stored in plain text in the
+  `default` inbox's Durable Object, returned by the admin API, and meant to be committed to the
+  repository of the consumer that owns the inbox. An instance initialized from a routing binding
+  (`architecture.md` §3.1) also keeps that binding where anyone who can view the Worker's settings
+  in the Cloudflare dashboard can read it. **It must never contain a secret.** A consumer that
+  needs a token keeps it in its own local environment
 - The payload remains untrusted. `data` comes from the operator's own configuration, but
   consumers handle every source's payload the same way: an exception for one source splits
   consumer code by source and invites trusting content that came from elsewhere
@@ -118,12 +120,16 @@ The credential is generated automatically during `pulse setup` and written to bo
 secret and the local configuration file. The credential
 is sent only via the Authorization header, never in the URL.
 
-The control-plane RPC methods (App credential storage, webhook secrets, admin sessions) live on
-the same Durable Object class the consumer router takes a stub for, and the caller chooses which
-inbox that stub addresses. What separates the two planes is therefore not object identity but the
-router's **fixed RPC surface**: it calls seven named methods and performs no dynamic dispatch. A
-test asserts that surface directly, because the invariant is one convenience handler away from
-being lost, and nothing about the class layout would flag it.
+The control-plane RPC methods (App credential storage, webhook secrets, admin sessions, inbox
+definitions) live on the same Durable Object class the consumer router takes a stub for, and the
+caller chooses which inbox that stub addresses. What separates the two planes is therefore not
+object identity but the router's **fixed RPC surface**: it calls seven named event methods, plus
+`getRouting` on the `default` inbox's Durable Object to check that an inbox is declared — a
+read-only method that returns no secret — and it performs no dynamic dispatch. A test asserts that
+surface directly, because the invariant is one convenience handler away from being lost, and
+nothing about the class layout would flag it. The inbox definition methods also throw in any
+Durable Object but the `default` inbox's (`architecture.md` §3.1), which that test cannot catch:
+it gives every inbox name the same stub.
 
 ## 5. Protecting admin operations (admin API) and setup
 
@@ -139,8 +145,10 @@ Credentials are split into 2 layers.
   `pulse setup` generates it locally together with the consumer credential, and injects it at
   Worker deploy time (as the `secret_text` binding `ADMIN_TOKEN` in the version upload). There is
   no period during which the Worker is publicly reachable without authentication. It protects
-  `/admin/*` (session issuance, source secret registration, status checks) and is sent only via
-  the `Authorization: Bearer` header, never in the URL.
+  `/admin/*` (session issuance, source secret registration, status checks, inbox definitions) and
+  is sent only via the `Authorization: Bearer` header, never in the URL. Writing an inbox
+  definition is a control-plane operation because it decides which events reach which inbox and
+  what a schedule enqueues; the consumer credential can read events but never change a definition.
 - **session nonce (short-lived, single-use)** — For the browser path (GitHub App Manifest flow).
   Because the browser path structurally requires placing a value in the URL, a disposable value is
   used in place of a long-lived credential. The CLI issues it via `POST /admin/sessions`, and the

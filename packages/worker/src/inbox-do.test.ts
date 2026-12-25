@@ -697,7 +697,18 @@ const grantExpiredLease = async (
 
 const named = (name: string): DurableObjectStub<InboxDO> =>
   env.INBOX.get(env.INBOX.idFromName(name));
+const control = (): DurableObjectStub<InboxDO> => named("default");
 const ageSeconds = (seconds: number) => Date.now() - seconds * 1000 - 60_000;
+
+/** A namespace whose default inbox fails every definition read. */
+const unreachableNamespace = () => ({
+  idFromName: (name: string) => env.INBOX.idFromName(name),
+  get: () => ({
+    getInboxDefinition: async () => {
+      throw new Error("default inbox unreachable (test)");
+    },
+  }),
+});
 
 describe("retention", () => {
   it.each([1, DEFAULTS.max_attempts])(
@@ -758,16 +769,34 @@ describe("retention", () => {
     expect(await stub.getEvent(id)).toBeNull();
   });
 
-  it("keeps the next pass scheduled and deletes nothing when the routing config is malformed", async () => {
-    const stub = named("retention-broken-config");
+  it("applies a retention_seconds written to the definitions from the next pass", async () => {
+    const stub = named("retention-applied");
     const { event_id: id } = await stub.enqueue(
       makeEnvelope({ source_event_id: "old" }),
       ageSeconds(DEFAULTS.retention_seconds),
     );
-    // A broken deployment: the instance reads its bindings from `env`.
+    const put = await control().putInboxDefinition("retention-applied", null, {
+      subscribe: [],
+      retention_seconds: 172800,
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await stub.getEvent(id)).not.toBeNull();
+
+    const revision = put.ok ? put.value.revision : null;
+    await control().putInboxDefinition("retention-applied", revision, { subscribe: [] });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await stub.getEvent(id)).toBeNull();
+  });
+
+  it("keeps the next pass scheduled and deletes nothing when the default inbox cannot be read", async () => {
+    const stub = named("retention-unreachable");
+    const { event_id: id } = await stub.enqueue(
+      makeEnvelope({ source_event_id: "old" }),
+      ageSeconds(DEFAULTS.retention_seconds),
+    );
     await runInDurableObject(stub, (instance) => {
       (instance as unknown as { env: Record<string, unknown> }).env = {
-        ROUTING_CONFIG: "{not json",
+        INBOX: unreachableNamespace(),
       };
     });
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -775,6 +804,27 @@ describe("retention", () => {
     error.mockRestore();
     expect(await stub.getEvent(id)).not.toBeNull();
     expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).not.toBeNull();
+  });
+
+  it("reads the default inbox's own definition without a Durable Object call", async () => {
+    const stub = control();
+    await stub.getRouting(null); // initialize before the namespace is taken away
+    const { event_id: id } = await stub.enqueue(
+      makeEnvelope({ source_event_id: "default-old" }),
+      ageSeconds(DEFAULTS.retention_seconds),
+    );
+    const original = await runInDurableObject(stub, (instance) => {
+      const target = instance as unknown as { env: Record<string, unknown> };
+      const bindings = target.env;
+      target.env = { ...bindings, INBOX: unreachableNamespace() };
+      return bindings;
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, (instance) => {
+      (instance as unknown as { env: Record<string, unknown> }).env = original;
+    });
+    expect(await stub.getEvent(id)).toBeNull();
   });
 
   it("deletes pending events past retention_seconds from both events and event_payloads", async () => {
@@ -886,5 +936,69 @@ describe("peek", () => {
     const available = await stub.listAvailable({ now: NOW + 1 });
     expect(available).toHaveLength(1);
     expect(available[0]!.status).toBe("pending");
+  });
+});
+
+// --- inbox definition RPCs (architecture.md §3.1) ---
+
+describe("inbox definition RPCs", () => {
+  const definition = { subscribe: [{ source: "github", event_types: ["push.*"] }] };
+
+  it("serve the definitions the default inbox initialized from the Worker's binding", async () => {
+    expect(await control().getInboxDefinition("retention-long")).toEqual({
+      revision: 1,
+      definition: { subscribe: [], retention_seconds: 172800 },
+    });
+    const list = await control().listInboxDefinitions();
+    expect(Object.keys(list.inboxes)).toEqual(
+      expect.arrayContaining(["default", "retention-long"]),
+    );
+  });
+
+  it("write and delete one inbox's definition", async () => {
+    const put = await control().putInboxDefinition("rpc-roundtrip", null, definition);
+    expect(put).toMatchObject({ ok: true, value: { changed: true } });
+    expect(await control().getInboxDefinition("rpc-roundtrip")).toMatchObject({ definition });
+
+    const deleted = await control().deleteInboxDefinition("rpc-roundtrip");
+    expect(deleted).toMatchObject({ ok: true });
+    expect(await control().getInboxDefinition("rpc-roundtrip")).toBeNull();
+  });
+
+  it("return the secret and the routing snapshot together for ingress", async () => {
+    const before = await control().getIngressContext("sentry", null);
+    expect(before.encryptedSecret).toBeNull();
+
+    await control().saveWebhookSecret("sentry", "encrypted-secret");
+    const { revision } = await control().getRouting(null);
+    expect(await control().getIngressContext("sentry", revision)).toEqual({
+      encryptedSecret: "encrypted-secret",
+      routing: { revision },
+    });
+  });
+
+  it.each([
+    ["a named inbox", () => named("not-the-control-inbox")],
+    ["an unnamed one", getStub],
+  ])("throw in the Durable Object of %s and leave nothing there", async (_label, stubOf) => {
+    const stub = stubOf();
+    // `async` hands `expect` a native promise: inspecting the RPC promise itself would
+    // send pipelined calls for every property read, each one an unhandled rejection.
+    const calls: Array<() => Promise<unknown>> = [
+      async () => stub.getIngressContext("github", null),
+      async () => stub.getRouting(null),
+      async () => stub.getInboxDefinition("default"),
+      async () => stub.listInboxDefinitions(),
+      async () => stub.putInboxDefinition("default", 1, definition),
+      async () => stub.deleteInboxDefinition("default"),
+    ];
+    for (const call of calls) {
+      await expect(call()).rejects.toThrow(/default inbox's Durable Object/);
+    }
+
+    const keys = await runInDurableObject(stub, async (_, state) => [
+      ...(await state.storage.list({ prefix: "routing:" })).keys(),
+    ]);
+    expect(keys).toEqual([]);
   });
 });

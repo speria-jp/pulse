@@ -19,6 +19,7 @@ export {
   matchesEventType,
   selectInboxes,
   inboxRetentionSeconds,
+  sameInboxDefinition,
 } from "./routing.js";
 export type { DueSchedule, Schedule } from "./schedule.js";
 export {
@@ -63,6 +64,13 @@ export type {
   AdminSessionRequest,
   GithubOwnerType,
   ScheduleTriggerResponse,
+  InboxDefinitionEntry,
+  InboxDefinitionListResponse,
+  InboxDefinitionResponse,
+  PutInboxDefinitionRequest,
+  PutInboxDefinitionResponse,
+  DeleteInboxDefinitionResponse,
+  AdminStatusResponse,
 } from "./api.js";
 export {
   ApiErrorResponseSchema,
@@ -76,6 +84,13 @@ export {
   GithubOwnerSchema,
   GithubOwnerTypeSchema,
   ScheduleTriggerResponseSchema,
+  InboxDefinitionEntrySchema,
+  InboxDefinitionListResponseSchema,
+  InboxDefinitionResponseSchema,
+  PutInboxDefinitionRequestSchema,
+  PutInboxDefinitionResponseSchema,
+  DeleteInboxDefinitionResponseSchema,
+  AdminStatusResponseSchema,
   GITHUB_OWNER_PATTERN,
   MAX_BATCH,
   MAX_LEASE_DURATION_SECONDS,

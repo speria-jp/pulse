@@ -23,7 +23,10 @@ Common notes:
   is not set, all requests return 503 (`security.md` §5).
 - **Error format**: `{ "code": string, "message": string }`. The `code` to HTTP status mapping is
   `invalid_request`=400 / `unauthorized`=401 / `forbidden`=403 / `not_found`=404 /
-  `lease_conflict`=409 / other=500 (`docs/conventions.md` §1.4).
+  `lease_conflict`=409 / `conflict`=409 / other=500, the same for every API group
+  (`docs/conventions.md` §1.4). `conflict` is a write that lost a compare-and-swap
+  (`PUT /admin/inboxes/{inbox}`, §4); it is a separate code from `lease_conflict` so that a caller
+  never reads it as a lease failure.
 - `message` names the parameter that was wrong and the bound it violated. It does not echo the
   request body or the rejected value back to the caller: a validator's own error text carries the
   input with it, which turns every 400 into a reflection of attacker-chosen bytes and makes the
@@ -47,10 +50,14 @@ Receives a webhook from SaaS. Authentication is the source adapter's signature v
 - Checks are ordered by cost, so an unauthenticated caller cannot drive a Durable Object round trip
   and an AES decrypt with an unsigned request: unknown source → declared `Content-Length` →
   missing signature header → actual body size → secret lookup → signature verification
-  (`events.md` §5)
+  (`events.md` §5). The secret lookup is one call to the `default` inbox's Durable Object, which
+  also returns the inbox definitions when this isolate does not hold their current revision
+  (`architecture.md` §3.1)
 - The 503 body does not say *which* secret is missing. The endpoint is public, and the previous
   message told an anonymous caller whether setup had completed
-- Evaluates the routing configuration and enqueues to every matching inbox (`architecture.md` §3.1)
+- Evaluates the inbox definitions received with the secret and enqueues to every matching inbox
+  (`architecture.md` §3.1), so a definition written through the admin API routes the next
+  webhook. Definitions that cannot be read return 500
 
 Response (200):
 
@@ -89,13 +96,15 @@ Common to all endpoints:
   `[a-zA-Z0-9][a-zA-Z0-9_-]*` and be at most 64 characters, an invalid name returns 400). The same
   constraint is the key type of the routing config, so a name that ingress can write to is always a
   name a consumer can read from
-- A well-formed name that the **deployed routing config does not declare** returns 404
+- A well-formed name that the **instance's inbox definitions do not declare** returns 404
   `not_found`. A Durable Object is addressed by name and addressing one creates it, so without
   this check a typo (`?inbox=securty-alerts`) minted an empty Durable Object and answered every
   poll with `200 []` — indistinguishable from the inbox the operator meant simply being quiet.
-  The rejected name is not echoed back (§1). When no routing config is deployed the only accepted
-  name is `default`, which is exactly what ingress routes to in that case
-  (`architecture.md` §3.1)
+  The rejected name is not echoed back (§1)
+- The Worker reads the definitions from the `default` inbox's Durable Object and caches them per
+  isolate for 60 seconds. A name the cache does not declare is checked with the Durable Object
+  before the 404, so an inbox is reachable as soon as it is declared; a deleted inbox can stay
+  reachable for up to 60 seconds (`architecture.md` §3.1)
 - The normative source for event types (`AvailableEvent` / `LeasedEvent` / `PeekEvent`) is
   `packages/shared/src/inbox-store.ts`. The notification and listing endpoints do not include the
   payload; only claim / claim-next return the payload
@@ -209,7 +218,60 @@ has a separate creation endpoint for an organization (see `GET /connect/github` 
 Confirms deploy propagation. Returns the `DEPLOY_ID` injected at deploy time; the CLI polls until
 the ID it injected is returned.
 
-- Response: `{ "deploy_id": string | null }`
+- Response: `{ "deploy_id": string | null, "inbox_definitions": true }`
+- `inbox_definitions` says the Worker serves the inbox definition endpoints below. A Worker that
+  predates them omits it, and answers those paths with 401 rather than 404: a path the admin
+  router does not match falls through to the consumer API, whose credential the admin token is
+  not. A client that gets a 401 from one of them reads this endpoint to tell an outdated Worker
+  from an invalid token
+
+### GET /admin/inboxes
+
+Returns every inbox definition (`architecture.md` §3.1).
+
+- Response: `{ "revision": number, "inboxes": { [inbox]: { "revision": number, "definition": InboxConfig } } }`.
+  The top-level `revision` is the instance's: it changes on every write and every delete. Each
+  inbox's `revision` is the instance revision of the write that last changed it
+- `InboxConfig` is `{ "subscribe": SubscribeRule[], "retention_seconds"?: number, "schedules"?: { [name]: Schedule } }`
+  (`architecture.md` §3.1, §3.2). A definition is stored and returned as it was parsed, so an
+  omitted `subscribe` reads back as `[]`
+
+### GET /admin/inboxes/{inbox}
+
+- Response: `{ "inbox": string, "revision": number, "definition": InboxConfig }`
+- An inbox name that fails the inbox name pattern returns 400 (as on every endpoint below); an
+  undeclared inbox returns 404 `not_found`
+
+### PUT /admin/inboxes/{inbox}
+
+Creates an inbox definition, or replaces it whole.
+
+- body: `{ "expected_revision": number | null, "definition": InboxConfig }`. `expected_revision` is
+  required; `null` means "the inbox is not declared yet"
+- A body that does not parse, or a `definition` the schema rejects, returns 400. The message names
+  the field and the constraint, never the value (§1); a schedule name is caller-chosen, so it
+  appears as `*` (`definition.schedules.*.cron`). A write that would declare more than 50 schedules
+  across the instance returns 400
+- An `expected_revision` that is not the inbox's current revision (`null` when it is not declared)
+  returns 409 `conflict`, and writes nothing. This is checked before the definitions are compared,
+  so an identical definition with a stale revision is still a 409
+- A definition equal to the current one is not written, and leaves every revision unchanged
+  (`changed: false`). Equality ignores key order and compares arrays in order; an omitted
+  `retention_seconds` and an explicit one equal to the default are different definitions
+- Response: 200 `{ "inbox": string, "revision": number, "changed": boolean, "schedule_count_before": number, "schedule_count_after": number }`.
+  `revision` is the inbox's revision after the call. The schedule counts are across the instance,
+  so a caller can tell when the instance gained its first schedule or lost its last
+
+### DELETE /admin/inboxes/{inbox}
+
+Deletes an inbox definition. There is no compare-and-swap: deleting is an explicit operation.
+
+- An undeclared inbox returns 404 `not_found`
+- Stored events are not deleted. Nothing routes to the inbox any more, the consumer API answers it
+  with 404 within 60 seconds (§3), and retention drains what is left under the default
+  (`architecture.md` §4.6)
+- Response: 200 `{ "inbox": string, "revision": number, "schedule_count_before": number, "schedule_count_after": number }`.
+  `revision` is the instance's revision after the delete
 
 ### GET /admin/sources/{source}/status
 
@@ -244,9 +306,9 @@ re-running replaces the value).
 ### POST /admin/inboxes/{inbox}/schedules/{name}/trigger
 
 Fires a schedule now, so a consumer can be tested without waiting for the next scheduled time
-(`architecture.md` §3.2). Only a schedule the deployed routing configuration declares on that
-inbox can be fired: an undeclared inbox or schedule returns 404, as does any request when no
-configuration is deployed.
+(`architecture.md` §3.2). Only a schedule the inbox's current definition declares can be fired:
+an undeclared inbox or schedule returns 404. The definition is read from the `default` inbox's
+Durable Object on every call, so a schedule can be fired as soon as it is written.
 
 - body: none
 - Enqueues one schedule event (`events.md` §8) into the inbox, with `subject.trigger: "manual"`,

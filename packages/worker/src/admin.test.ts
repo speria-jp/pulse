@@ -1,20 +1,28 @@
 /**
  * Tests for the admin API router (`/admin/*`).
  * Covers the "admin API auth", "POST /admin/sessions", "GET /admin/status",
- * "GET /admin/sources/:source/status" and "PUT /admin/sources/:source/secret"
- * sections of testcases/setup.md.
+ * "GET /admin/sources/:source/status", "PUT /admin/sources/:source/secret" and
+ * "Inbox definitions" sections of testcases/setup.md.
  *
  * Auth is a long-lived Bearer token (ADMIN_TOKEN). DO-backed behavior (session
  * storage, secret storage + ingress verification) is tested against the real
  * InboxDO; response shape / validation is tested with an injected env + mock DO.
  */
 import { env as testEnv, runInDurableObject } from "cloudflare:test";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
+import {
+  InboxConfigSchema,
+  InboxDefinitionListResponseSchema,
+  type DeleteInboxDefinitionResponse,
+  type PutInboxDefinitionResponse,
+} from "@pulse/shared";
 import { createAdminRouter } from "./admin.js";
 import { createIngressRouter } from "./ingress.js";
 import { decrypt } from "./crypto.js";
 import type { InboxDO } from "./inbox-do.js";
+import { resetRoutingCache } from "./routing.js";
+import { buildScheduleEnvelope } from "./schedule.js";
 
 const TEST_ADMIN_TOKEN = "test-admin-token-12345678";
 const TEST_ENC_KEY = "test-encryption-key-32chars-xxxx";
@@ -31,7 +39,6 @@ type AdminEnv = {
   ADMIN_TOKEN: string;
   ENCRYPTION_KEY: string;
   DEPLOY_ID?: string;
-  ROUTING_CONFIG?: string;
 };
 
 const makeRealEnv = (overrides: Partial<AdminEnv> = {}): AdminEnv => ({
@@ -306,7 +313,7 @@ describe("GET /admin/status", () => {
     );
     expect(res.status).toBe(200);
     const body = (await res.json()) as { deploy_id: string | null };
-    expect(body).toEqual({ deploy_id: "deploy-xyz-999" });
+    expect(body).toEqual({ deploy_id: "deploy-xyz-999", inbox_definitions: true });
   });
 
   it("returns deploy_id: null when DEPLOY_ID is not set", async () => {
@@ -318,7 +325,7 @@ describe("GET /admin/status", () => {
       makeMockEnv(stub, { DEPLOY_ID: undefined }),
     );
     const body = (await res.json()) as { deploy_id: string | null };
-    expect(body).toEqual({ deploy_id: null });
+    expect(body).toEqual({ deploy_id: null, inbox_definitions: true });
   });
 });
 
@@ -616,11 +623,12 @@ describe("admin API response hygiene", () => {
       await app.request("/admin/status", { headers: authHeader() }, env),
       await app.request("/admin/sessions", sessionRequest(), env),
       await app.request("/admin/sources/github/status", { headers: authHeader() }, env),
+      await app.request("/admin/inboxes", { headers: authHeader() }, env),
       // unauthenticated: the 401 must not be cacheable either
       await app.request("/admin/status", {}, env),
     ];
 
-    expect(responses.map((r) => r.status)).toEqual([200, 200, 200, 401]);
+    expect(responses.map((r) => r.status)).toEqual([200, 200, 200, 200, 401]);
     for (const res of responses) {
       expect(res.headers.get("Cache-Control")).toBe("no-store");
       expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
@@ -715,7 +723,7 @@ describe("Bearer scheme parsing", () => {
 
 // --- POST /admin/inboxes/:inbox/schedules/:name/trigger ---
 
-const TRIGGER_ROUTING = JSON.stringify({
+const TRIGGER_ROUTING = {
   inboxes: {
     "manual-trigger": {
       schedules: {
@@ -724,7 +732,7 @@ const TRIGGER_ROUTING = JSON.stringify({
     },
     "manual-plain": { subscribe: [{ source: "github", event_types: ["*"] }] },
   },
-});
+};
 const TRIGGER_NOW = Date.parse("2026-12-22T03:04:05.678Z");
 
 const makeTriggerApp = (): Hono<{ Bindings: AdminEnv }> => {
@@ -743,10 +751,22 @@ type TriggerResponse = {
   scheduled_at: string;
 };
 
-const triggerEnv = (): AdminEnv => makeRealEnv({ ROUTING_CONFIG: TRIGGER_ROUTING });
+const triggerEnv = (): AdminEnv => makeRealEnv();
 
 describe("POST /admin/inboxes/:inbox/schedules/:name/trigger", () => {
   const path = "/admin/inboxes/manual-trigger/schedules/weekly_report/trigger";
+
+  // The real default inbox holds the definitions the trigger reads (architecture.md §3.1)
+  beforeAll(async () => {
+    for (const [inbox, definition] of Object.entries(TRIGGER_ROUTING.inboxes)) {
+      await controlStub().putInboxDefinition(inbox, null, InboxConfigSchema.parse(definition));
+    }
+  });
+
+  // The mocked default inboxes answer revision 1, which the real one may also be at
+  beforeEach(() => {
+    resetRoutingCache();
+  });
 
   it("enqueues a manual firing and returns 201 with its event id", async () => {
     const res = await postTrigger(path, triggerEnv());
@@ -788,23 +808,309 @@ describe("POST /admin/inboxes/:inbox/schedules/:name/trigger", () => {
     ["an inbox without schedules", "manual-plain", "weekly_report"],
     ["an inherited inbox key", "constructor", "weekly_report"],
     ["an inherited schedule key", "manual-trigger", "toString"],
-  ])("returns 404 for %s without touching a Durable Object", async (_label, inbox, name) => {
-    const env = makeMockEnv(makeMockDoStub(), { ROUTING_CONFIG: TRIGGER_ROUTING });
+  ])("returns 404 for %s without enqueueing", async (_label, inbox, name) => {
+    const stub = {
+      ...makeMockDoStub(),
+      getRouting: vi
+        .fn()
+        .mockResolvedValue({ revision: 1, config: JSON.stringify(TRIGGER_ROUTING) }),
+      enqueue: vi.fn(),
+    };
+    const env = makeMockEnv(stub);
 
     const res = await postTrigger(`/admin/inboxes/${inbox}/schedules/${name}/trigger`, env);
 
     expect(res.status).toBe(404);
     expect(((await res.json()) as { code: string }).code).toBe("not_found");
-    expect(env.INBOX.get).not.toHaveBeenCalled();
+    expect(stub.enqueue).not.toHaveBeenCalled();
   });
 
-  it("returns 404 when no routing config is deployed", async () => {
-    const res = await postTrigger(path, makeRealEnv());
-    expect(res.status).toBe(404);
+  it("fires a schedule as soon as it is written, and returns 404 once it is deleted", async () => {
+    const removed = "/admin/inboxes/manual-removed/schedules/weekly_report/trigger";
+    await controlStub().putInboxDefinition("manual-removed", null, {
+      subscribe: [],
+      schedules: { weekly_report: { cron: "0 0 * * 1", timezone: "UTC" } },
+    });
+    expect((await postTrigger(removed, triggerEnv())).status).toBe(201);
+
+    await controlStub().deleteInboxDefinition("manual-removed");
+
+    expect((await postTrigger(removed, triggerEnv())).status).toBe(404);
   });
 
   it("returns 401 without the admin token", async () => {
     const res = await postTrigger(path, triggerEnv(), {});
+    expect(res.status).toBe(401);
+  });
+});
+
+// --- inbox definitions (api.md §4) ---
+//
+// Against this test file's real default inbox, initialized from the Worker's routing
+// binding (vitest.config.ts). Each test writes inboxes of its own.
+
+const callInboxes = (path: string, init: RequestInit = { headers: authHeader() }) =>
+  Promise.resolve(makeAdminApp().request(`/admin/inboxes${path}`, init, makeRealEnv()));
+
+const putRaw = (inbox: string, body: string): Promise<Response> =>
+  callInboxes(`/${inbox}`, {
+    method: "PUT",
+    headers: { ...authHeader(), "Content-Type": "application/json" },
+    body,
+  });
+
+const putDefinition = (
+  inbox: string,
+  expectedRevision: number | null,
+  definition: unknown,
+): Promise<Response> =>
+  putRaw(inbox, JSON.stringify({ expected_revision: expectedRevision, definition }));
+
+const putOk = async (
+  inbox: string,
+  expectedRevision: number | null,
+  definition: unknown,
+): Promise<PutInboxDefinitionResponse> => {
+  const res = await putDefinition(inbox, expectedRevision, definition);
+  expect(res.status).toBe(200);
+  return (await res.json()) as PutInboxDefinitionResponse;
+};
+
+const listDefinitions = async () =>
+  InboxDefinitionListResponseSchema.parse(await (await callInboxes("")).json());
+
+const githubAll = { subscribe: [{ source: "github", event_types: ["*"] }] };
+const weeklyAt = (minute: number) => ({ cron: `${minute} 0 * * 1`, timezone: "UTC" });
+const thirtySchedules = (prefix: string) =>
+  Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${prefix}${i}`, weeklyAt(i)]));
+
+describe("/admin/inboxes", () => {
+  it("lists the definitions the routing binding initialized, at revision 1", async () => {
+    const list = await listDefinitions();
+
+    expect(list.inboxes["default"]).toEqual({ revision: 1, definition: githubAll });
+    expect(list.inboxes["retention-long"]).toEqual({
+      revision: 1,
+      definition: { subscribe: [], retention_seconds: 172800 },
+    });
+  });
+
+  it("creates a definition with expected_revision null and reads it back", async () => {
+    const definition = { subscribe: [{ source: "github", event_types: ["issues.*"] }] };
+
+    const put = await putOk("admin-created", null, definition);
+
+    expect(put).toEqual({
+      inbox: "admin-created",
+      revision: expect.any(Number),
+      changed: true,
+      schedule_count_before: expect.any(Number),
+      schedule_count_after: expect.any(Number),
+    });
+    const read = await callInboxes("/admin-created");
+    expect(read.status).toBe(200);
+    expect(await read.json()).toEqual({
+      inbox: "admin-created",
+      revision: put.revision,
+      definition,
+    });
+    expect((await listDefinitions()).revision).toBe(put.revision);
+  });
+
+  it("reads an omitted subscribe back as []", async () => {
+    await putOk("admin-no-subscribe", null, { retention_seconds: 86400 });
+
+    const read = (await (await callInboxes("/admin-no-subscribe")).json()) as {
+      definition: unknown;
+    };
+    expect(read.definition).toEqual({ subscribe: [], retention_seconds: 86400 });
+  });
+
+  it("replaces a definition at its current revision", async () => {
+    const first = await putOk("admin-replaced", null, githubAll);
+
+    const second = await putOk("admin-replaced", first.revision, { subscribe: [] });
+
+    expect(second.changed).toBe(true);
+    expect(second.revision).toBeGreaterThan(first.revision);
+    expect(await (await callInboxes("/admin-replaced")).json()).toEqual({
+      inbox: "admin-replaced",
+      revision: second.revision,
+      definition: { subscribe: [] },
+    });
+  });
+
+  it("returns 409 conflict for a stale revision, even for the current definition", async () => {
+    const first = await putOk("admin-cas", null, githubAll);
+    const second = await putOk("admin-cas", first.revision, { subscribe: [] });
+
+    for (const expected of [null, first.revision]) {
+      const res = await putDefinition("admin-cas", expected, { subscribe: [] });
+      expect(res.status, String(expected)).toBe(409);
+      expect(((await res.json()) as { code: string }).code).toBe("conflict");
+    }
+    expect(
+      ((await (await callInboxes("/admin-cas")).json()) as { revision: number }).revision,
+    ).toBe(second.revision);
+  });
+
+  it("returns changed: false for the current definition with its keys in another order", async () => {
+    const created = await putOk("admin-same", null, { ...githubAll, retention_seconds: 86400 });
+    const before = (await listDefinitions()).revision;
+
+    const again = await putOk("admin-same", created.revision, {
+      retention_seconds: 86400,
+      ...githubAll,
+    });
+
+    expect(again).toMatchObject({ changed: false, revision: created.revision });
+    expect((await listDefinitions()).revision).toBe(before);
+  });
+
+  it("reports the instance's schedule counts before and after a write and a delete", async () => {
+    const put = await putOk("admin-scheduled", null, {
+      schedules: { first: weeklyAt(0), second: weeklyAt(1) },
+    });
+    expect(put.schedule_count_after).toBe(put.schedule_count_before + 2);
+
+    const res = await callInboxes("/admin-scheduled", { method: "DELETE", headers: authHeader() });
+    const deleted = (await res.json()) as DeleteInboxDefinitionResponse;
+    expect(deleted).toMatchObject({
+      schedule_count_before: put.schedule_count_after,
+      schedule_count_after: put.schedule_count_before,
+    });
+  });
+
+  it.each([
+    [
+      "a schedule cron the schema rejects",
+      JSON.stringify({
+        expected_revision: null,
+        definition: { schedules: { secret_name_x: { cron: "0 9 * *", timezone: "UTC" } } },
+      }),
+      "definition.schedules.*.cron",
+      ["secret_name_x", "0 9 * *"],
+    ],
+    [
+      "an invalid schedule name",
+      JSON.stringify({
+        expected_revision: null,
+        definition: { schedules: { "Bad Name": weeklyAt(0) } },
+      }),
+      "definition.schedules.*",
+      ["Bad Name"],
+    ],
+    [
+      "a schedule data over the size limit",
+      JSON.stringify({
+        expected_revision: null,
+        definition: {
+          schedules: { job: { ...weeklyAt(0), data: { note_x: "x".repeat(5000) } } },
+        },
+      }),
+      "definition.schedules.*.data",
+      ["note_x", "job"],
+    ],
+    [
+      "an unknown key in the definition",
+      JSON.stringify({ expected_revision: null, definition: { junk_key_x: 1 } }),
+      "definition",
+      ["junk_key_x"],
+    ],
+    [
+      "a missing expected_revision",
+      JSON.stringify({ definition: githubAll }),
+      "expected_revision",
+      [],
+    ],
+    ["a body that is not JSON", "{not json", "the request body", []],
+  ])(
+    "returns 400 for %s, naming the field without echoing input",
+    async (_l, body, field, hidden) => {
+      const res = await putRaw("admin-invalid", body);
+
+      expect(res.status).toBe(400);
+      const { code, message } = (await res.json()) as { code: string; message: string };
+      expect(code).toBe("invalid_request");
+      expect(message.startsWith(field), message).toBe(true);
+      for (const text of hidden) expect(message).not.toContain(text);
+    },
+  );
+
+  it("returns 400 for a write that would declare more than 50 schedules", async () => {
+    const first = await putOk("admin-limit-a", null, { schedules: thirtySchedules("a") });
+
+    const res = await putDefinition("admin-limit-b", null, { schedules: thirtySchedules("b") });
+
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { message: string }).message).toContain("at most 50 schedules");
+    expect((await callInboxes("/admin-limit-b")).status).toBe(404);
+    expect(first.changed).toBe(true);
+    await callInboxes("/admin-limit-a", { method: "DELETE", headers: authHeader() });
+  });
+
+  it("deletes a definition and keeps the inbox's stored events", async () => {
+    const stub = testEnv.INBOX.get(testEnv.INBOX.idFromName("admin-deleted"));
+    const { event_id } = await stub.enqueue(
+      buildScheduleEnvelope({
+        name: "job",
+        schedule: weeklyAt(0) as { cron: string; timezone: "UTC" },
+        scheduled_at: "2026-12-21T00:00:00Z",
+        trigger: "manual",
+        source_event_id: "job:admin-deleted",
+      }),
+    );
+    await putOk("admin-deleted", null, githubAll);
+
+    const res = await callInboxes("/admin-deleted", { method: "DELETE", headers: authHeader() });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DeleteInboxDefinitionResponse;
+    expect(body).toEqual({
+      inbox: "admin-deleted",
+      revision: (await listDefinitions()).revision,
+      schedule_count_before: expect.any(Number),
+      schedule_count_after: expect.any(Number),
+    });
+    expect((await callInboxes("/admin-deleted")).status).toBe(404);
+    expect(await stub.getEvent(event_id)).not.toBeNull();
+  });
+
+  it.each([
+    ["GET", "admin-undeclared"],
+    ["DELETE", "admin-undeclared"],
+    ["GET", "constructor"],
+    ["DELETE", "constructor"],
+  ])("returns 404 not_found for %s of an undeclared inbox (%s)", async (method, inbox) => {
+    const res = await callInboxes(`/${inbox}`, { method, headers: authHeader() });
+
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { code: string }).code).toBe("not_found");
+  });
+
+  it.each(["GET", "PUT", "DELETE"])(
+    "returns 400 for an invalid inbox name on %s",
+    async (method) => {
+      const res = await callInboxes("/-leading", {
+        method,
+        headers: { ...authHeader(), "Content-Type": "application/json" },
+        ...(method === "PUT"
+          ? { body: JSON.stringify({ expected_revision: null, definition: githubAll }) }
+          : {}),
+      });
+
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { code: string }).code).toBe("invalid_request");
+    },
+  );
+
+  it.each([
+    ["GET", ""],
+    ["GET", "/default"],
+    ["PUT", "/default"],
+    ["DELETE", "/default"],
+  ])("returns 401 for %s %s without the admin token", async (method, path) => {
+    const res = await callInboxes(path, { method });
     expect(res.status).toBe(401);
   });
 });

@@ -39,6 +39,9 @@ Scope: the envelope / notification event zod schemas in `packages/shared`. Layer
 - An inbox without `subscribe` parses, with `subscribe` read as `[]`, and matches no event
 - `inboxRetentionSeconds` returns the inbox's declared value, the default (86400) for an inbox
   without one, for an undeclared name, for an absent name and for an absent config
+- `sameInboxDefinition` compares two parsed inbox definitions structurally: object key order does
+  not matter, at any depth (a schedule's `data` included); array order does (`subscribe`,
+  `event_types`); an omitted `retention_seconds` differs from an explicit `86400`
 
 ## Schedules (architecture.md §3.2)
 
@@ -80,6 +83,19 @@ Scope: the envelope / notification event zod schemas in `packages/shared`. Layer
 - `nextScheduledTimes` follows month lengths: `0 9 L * *` gives the last day of each month
 - `nextScheduledTimes` does not depend on the process's local time zone: with the process in UTC,
   Asia/Tokyo and America/New_York it returns the same instants
+
+## Admin API: inbox definitions (api.md §4)
+
+- `PutInboxDefinitionRequestSchema` requires `expected_revision`, accepts a positive integer or
+  `null`, and rejects 0, a fraction and a missing value
+- `PutInboxDefinitionRequestSchema` validates `definition` as an inbox definition (an unknown key
+  is rejected) and rejects unknown top-level keys
+- `InboxDefinitionResponseSchema` reads an omitted `subscribe` as `[]`
+- `InboxDefinitionListResponseSchema` rejects an inbox key that is not a valid inbox name
+- `PutInboxDefinitionResponseSchema` and `DeleteInboxDefinitionResponseSchema` reject unknown keys
+  and negative schedule counts
+- `AdminStatusResponseSchema` accepts `inbox_definitions: true`, accepts a body without it (a
+  Worker that predates inbox definitions), and rejects `inbox_definitions: false`
 
 ## LeasedEventSchema
 

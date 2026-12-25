@@ -10,21 +10,37 @@
  *   GET  /admin/status                   — deploy propagation check (DEPLOY_ID)
  *   GET  /admin/sources/:source/status   — one source's provisioning health
  *   PUT  /admin/sources/:source/secret   — store a source's webhook secret
+ *   GET  /admin/inboxes                  — every inbox definition
+ *   GET  /admin/inboxes/:inbox           — one inbox definition
+ *   PUT  /admin/inboxes/:inbox           — create or replace one, compare-and-swap
+ *   DELETE /admin/inboxes/:inbox         — delete one
  *   POST /admin/inboxes/:inbox/schedules/:name/trigger — fire a schedule now
  */
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
+import type { ZodError } from "zod";
 import {
   AdminSessionRequestSchema,
+  AdminStatusResponseSchema,
+  DeleteInboxDefinitionResponseSchema,
+  InboxDefinitionListResponseSchema,
+  InboxDefinitionResponseSchema,
+  InboxNameSchema,
+  MIN_RETENTION_SECONDS,
+  PutInboxDefinitionRequestSchema,
+  PutInboxDefinitionResponseSchema,
+  SCHEDULE_DATA_MAX_BYTES,
   ScheduleTriggerResponseSchema,
   toScheduleTimestamp,
+  findSchedule,
 } from "@pulse/shared";
-import type { GithubOwnerType } from "@pulse/shared";
+import type { GithubOwnerType, PulseError } from "@pulse/shared";
 import type { InboxDO } from "./inbox-do.js";
 import { encrypt, decrypt } from "./crypto.js";
 import { isRegisteredSource } from "./registry.js";
 import { extractBearerToken, timingSafeEqual } from "./auth.js";
-import { scheduleFor } from "./routing.js";
+import { INVALID_INBOX_NAME_MESSAGE, readCurrentRouting } from "./routing.js";
+import { errorResponse } from "./error-status.js";
 import { buildScheduleEnvelope } from "./schedule.js";
 
 // Upper bound for a source webhook secret (api.md §4).
@@ -40,9 +56,6 @@ type AdminEnv = {
   // Injected at deploy time as a plain text binding (not a secret). Optional so
   // a from-source deployment without it still responds (returns null).
   DEPLOY_ID?: string;
-  // Deployed routing config (architecture.md §3.1); declares the schedules a manual
-  // trigger may fire.
-  ROUTING_CONFIG?: string;
 };
 
 type AdminRouterOptions = {
@@ -65,6 +78,70 @@ type ControlStub = DurableObjectStub<InboxDO> & {
 
 const controlStub = (env: AdminEnv): ControlStub =>
   env.INBOX.get(env.INBOX.idFromName("default")) as ControlStub;
+
+/**
+ * Fixed descriptions of what a `PUT /admin/inboxes/{inbox}` body may violate, keyed by
+ * field path. As in the consumer API, a path reaches the response only by appearing
+ * here, so the message never carries input (api.md §1). Schedule names are
+ * caller-chosen record keys, so they are replaced with `*` before the lookup, and
+ * paths inside `data` stop at `data`.
+ */
+const DEFINITION_CONSTRAINTS: Record<string, string> = {
+  expected_revision: "must be a positive integer, or null for an inbox not declared yet",
+  definition: "must be an object with only subscribe, retention_seconds and schedules",
+  "definition.subscribe": "must be an array of subscribe rules",
+  "definition.subscribe.*": "must be an object with source and event_types",
+  "definition.subscribe.*.source": 'must be a non-empty source name other than "schedule"',
+  "definition.subscribe.*.event_types": "must be a non-empty array of event type patterns",
+  "definition.subscribe.*.event_types.*":
+    "must be *, {entity}.* or {entity}.{action} in lowercase letters, digits and underscores",
+  "definition.retention_seconds": `must be an integer of at least ${MIN_RETENTION_SECONDS}`,
+  "definition.schedules": "must be an object of schedules keyed by name",
+  "definition.schedules.*":
+    "must be a schedule with only cron, timezone and data, under a name of 1 to 64 " +
+    "lowercase letters, digits or underscores",
+  "definition.schedules.*.cron": "must be a five-field cron expression that can fire",
+  "definition.schedules.*.timezone": 'must be "UTC"',
+  "definition.schedules.*.data": `must be JSON of at most ${SCHEDULE_DATA_MAX_BYTES} bytes`,
+};
+
+const GENERIC_INVALID_BODY = "the request body does not match the expected shape";
+
+/**
+ * An issue path with caller-chosen keys replaced: array indexes and schedule names
+ * become `*`, and a path into a schedule's `data` stops at `data`.
+ */
+const definitionField = (path: readonly PropertyKey[]): string => {
+  const inSchedule = path[0] === "definition" && path[1] === "schedules";
+  const kept = inSchedule && path[3] === "data" ? path.slice(0, 4) : path;
+  return kept
+    .map((segment, i) =>
+      typeof segment === "number" || (inSchedule && i === 2) ? "*" : String(segment),
+    )
+    .join(".");
+};
+
+/** Turns a ZodError on the PUT body into a message that names fields but never quotes input. */
+const invalidDefinitionMessage = (error: ZodError): string => {
+  const parts = error.issues.map((issue) => {
+    const field = definitionField(issue.path);
+    const constraint = DEFINITION_CONSTRAINTS[field];
+    return constraint !== undefined ? `${field} ${constraint}` : GENERIC_INVALID_BODY;
+  });
+  return [...new Set(parts)].join("; ") || GENERIC_INVALID_BODY;
+};
+
+const validInboxName = (name: string): boolean => InboxNameSchema.safeParse(name).success;
+
+const invalidInboxName: PulseError<"invalid_request"> = {
+  code: "invalid_request",
+  message: INVALID_INBOX_NAME_MESSAGE,
+};
+
+const undeclaredInbox: PulseError<"not_found"> = {
+  code: "not_found",
+  message: "the inbox is not declared",
+};
 
 // 256-bit random session nonce as hex.
 const generateSession = (): string => {
@@ -143,9 +220,64 @@ export const createAdminRouter = (
     return c.json({ session: value, expires_at: new Date(expiresAt).toISOString() });
   });
 
-  // GET /admin/status — deploy propagation check.
+  // GET /admin/status — deploy propagation check. `inbox_definitions` tells a client
+  // that this Worker serves /admin/inboxes; an older one answers those with 401 (api.md §4).
   router.get("/status", (c) => {
-    return c.json({ deploy_id: c.env.DEPLOY_ID ?? null });
+    return c.json(
+      AdminStatusResponseSchema.parse({
+        deploy_id: c.env.DEPLOY_ID ?? null,
+        inbox_definitions: true,
+      }),
+    );
+  });
+
+  // GET /admin/inboxes — every inbox definition (architecture.md §3.1).
+  router.get("/inboxes", async (c) => {
+    const list = await controlStub(c.env).listInboxDefinitions();
+    return c.json(InboxDefinitionListResponseSchema.parse(list));
+  });
+
+  // GET /admin/inboxes/:inbox — one inbox definition.
+  router.get("/inboxes/:inbox", async (c) => {
+    const inbox = c.req.param("inbox");
+    if (!validInboxName(inbox)) return errorResponse(c, invalidInboxName);
+    const entry = await controlStub(c.env).getInboxDefinition(inbox);
+    if (entry === null) return errorResponse(c, undeclaredInbox);
+    return c.json(InboxDefinitionResponseSchema.parse({ inbox, ...entry }));
+  });
+
+  // PUT /admin/inboxes/:inbox — create or replace one definition, compare-and-swap on
+  // `expected_revision`. The Durable Object checks the revision before it compares the
+  // definitions, and writes nothing for an unchanged one.
+  router.put("/inboxes/:inbox", async (c) => {
+    const inbox = c.req.param("inbox");
+    if (!validInboxName(inbox)) return errorResponse(c, invalidInboxName);
+    // try-ok: the body is external input; an unparseable body is a 400, not a 500
+    const raw: unknown = await c.req.json().catch(() => undefined);
+    const parsed = PutInboxDefinitionRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json(
+        { code: "invalid_request", message: invalidDefinitionMessage(parsed.error) },
+        400,
+      );
+    }
+    const result = await controlStub(c.env).putInboxDefinition(
+      inbox,
+      parsed.data.expected_revision,
+      parsed.data.definition,
+    );
+    if (!result.ok) return errorResponse(c, result.error);
+    return c.json(PutInboxDefinitionResponseSchema.parse({ inbox, ...result.value }));
+  });
+
+  // DELETE /admin/inboxes/:inbox — delete one definition. Its stored events stay, and
+  // drain under the default retention (architecture.md §4.6).
+  router.delete("/inboxes/:inbox", async (c) => {
+    const inbox = c.req.param("inbox");
+    if (!validInboxName(inbox)) return errorResponse(c, invalidInboxName);
+    const result = await controlStub(c.env).deleteInboxDefinition(inbox);
+    if (!result.ok) return errorResponse(c, result.error);
+    return c.json(DeleteInboxDefinitionResponseSchema.parse({ inbox, ...result.value }));
   });
 
   // GET /admin/sources/:source/status — one source's provisioning health.
@@ -224,13 +356,13 @@ export const createAdminRouter = (
 
   // POST /admin/inboxes/:inbox/schedules/:name/trigger — fire a declared schedule now.
   //
-  // Only what the deployed routing declares can be fired, so this cannot write to an
-  // inbox or under a name the operator has not configured. The random suffix keeps a
-  // manual firing from colliding with, and so suppressing, a cron firing (api.md §4).
+  // Only what the current inbox definitions declare can be fired, so this cannot write
+  // to an inbox or under a name the operator has not configured. The random suffix keeps
+  // a manual firing from colliding with, and so suppressing, a cron firing (api.md §4).
   router.post("/inboxes/:inbox/schedules/:name/trigger", async (c) => {
     const inbox = c.req.param("inbox");
     const name = c.req.param("name");
-    const schedule = scheduleFor(c.env.ROUTING_CONFIG, inbox, name);
+    const schedule = findSchedule(await readCurrentRouting(c.env.INBOX, now()), inbox, name);
     if (schedule === undefined) {
       return c.json({ code: "not_found", message: "unknown inbox or schedule" }, 404);
     }
