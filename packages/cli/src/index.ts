@@ -26,7 +26,7 @@ Commands:
   ack         Report successful processing
   retry       Report a retryable failure
   event show  Show event details
-  inbox       Show inbox info
+  inbox       Inspect and manage inboxes and their definitions
   schedule    List schedules, or fire one now
   run         lease → run command → ack/retry
   next        Wait for and fetch one event
@@ -35,6 +35,12 @@ Global options:
   --profile <name>   Profile to use (takes precedence over the PULSE_PROFILE env var)
   --inbox <name>     Target inbox for consumer commands (default: the config's inbox)
 `;
+
+// `pulse inbox diff` keeps exit 1 for "differs", so an invalid global option given
+// with it exits 2, as every other error of it does (cli.md §4.5)
+const rawArgs = process.argv.slice(2);
+const inboxAt = rawArgs.indexOf("inbox");
+const optionErrorExit = inboxAt !== -1 && rawArgs[inboxAt + 1] === "diff" ? 2 : 1;
 
 const die = (message: string): never => {
   process.stderr.write(`error: ${message}\n`);
@@ -52,13 +58,13 @@ const extractProfileOption = (args: string[]): string[] => {
   const profileName = args[idx + 1];
   if (!profileName || profileName.startsWith("-")) {
     process.stderr.write("error: --profile option requires a profile name\n");
-    process.exit(1);
+    process.exit(optionErrorExit);
   }
   // Checked here as well as in config.ts so the message names the option rather
   // than surfacing from whichever command first resolves a path (cli.md §1.1).
   if (!isValidProfileName(profileName)) {
     process.stderr.write(`error: invalid profile name: ${profileName}\n`);
-    process.exit(1);
+    process.exit(optionErrorExit);
   }
 
   // Setting PULSE_PROFILE makes resolveProfile() pick it up
@@ -82,7 +88,7 @@ const extractInboxOption = (args: string[]): string[] => {
   const inboxName = args[idx + 1];
   if (!inboxName || inboxName.startsWith("-")) {
     process.stderr.write("error: --inbox option requires an inbox name\n");
-    process.exit(1);
+    process.exit(optionErrorExit);
   }
 
   inboxOverride = inboxName;
@@ -92,7 +98,6 @@ const extractInboxOption = (args: string[]): string[] => {
 };
 
 const main = async (): Promise<void> => {
-  const rawArgs = process.argv.slice(2);
   const args = extractInboxOption(extractProfileOption(rawArgs));
   const command = args[0];
 
@@ -121,7 +126,13 @@ const main = async (): Promise<void> => {
     return scheduleCommand(args.slice(1));
   }
 
-  // Commands other than setup / deploy / connect / profile / schedule need the config file for the API client
+  // Loads the profile itself: `pulse inbox --help` and `show` / `diff` / `apply` must
+  // run before it is read (cli.md §4.5)
+  if (command === "inbox") {
+    return inboxCommand(args.slice(1), inboxOverride);
+  }
+
+  // Commands other than setup / deploy / connect / profile / schedule / inbox need the config file for the API client
   const config = await loadConfig();
   if (inboxOverride !== undefined) {
     config.inbox = inboxOverride;
@@ -140,8 +151,6 @@ const main = async (): Promise<void> => {
       return retryCommand(api, rest);
     case "event":
       return eventShowCommand(api, rest);
-    case "inbox":
-      return inboxCommand(api, config, rest);
     case "run":
       return runCommand(api, config, rest);
     case "next":

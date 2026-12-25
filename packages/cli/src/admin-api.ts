@@ -133,6 +133,8 @@ export const createAdminClient = (endpoint: string, adminToken: string): AdminCl
    * A Worker that predates the inbox definition endpoints answers them with 401, as an
    * invalid token does (api.md §4). Only then is `GET /admin/status` read: it answers
    * an outdated Worker without `inbox_definitions`, and a bad token with 401 again.
+   * Any other failure of that read says nothing about the token, so it is reported as
+   * itself (cli.md §4).
    */
   const explainUnauthorized = async (): Promise<AdminApiError> => {
     const unauthorized: AdminApiError = {
@@ -142,9 +144,18 @@ export const createAdminClient = (endpoint: string, adminToken: string): AdminCl
         `one deployed at ${base}.`,
     };
     const status = await send("GET", "/admin/status");
-    if (status.isErr() || status.value.status !== 200) return unauthorized;
-    const parsed = StatusSchema.safeParse(parseJson(status.value.text));
-    if (!parsed.success || parsed.data.inbox_definitions === true) return unauthorized;
+    if (status.isErr()) return status.error;
+    const reply = status.value;
+    if (reply.status === 401) return unauthorized;
+    if (reply.status !== 200) {
+      return failed(
+        `The Worker answered 401, then HTTP ${reply.status} for GET /admin/status: ` +
+          reply.text.slice(0, MAX_ERROR_DETAIL),
+      );
+    }
+    const parsed = StatusSchema.safeParse(parseJson(reply.text));
+    if (!parsed.success) return unexpectedResponse(reply.status);
+    if (parsed.data.inbox_definitions === true) return unauthorized;
     return {
       code: "outdated_worker",
       message:

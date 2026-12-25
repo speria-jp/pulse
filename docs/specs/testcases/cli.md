@@ -180,9 +180,12 @@ writes inbox definitions (`cli.md` §4).
   is an unexpected response
 - A `PUT` sends its body as JSON, and inbox names are encoded into the path
 - A 401 from an inbox definition endpoint (or the schedule trigger) reads `GET /admin/status`, with
-  the same token: a 401 there, a response with `inbox_definitions: true`, or a status that cannot
-  be read report an invalid admin token, with the status; a response without `inbox_definitions`
-  reports an outdated Worker and names `pulse deploy`
+  the same token: a 401 there, or a response with `inbox_definitions: true`, reports an invalid
+  admin token, with the status; a response without `inbox_definitions` reports an outdated Worker
+  and names `pulse deploy`
+- When that `GET /admin/status` answers another status (502), the failure carries that status and
+  the start of the body; a body that does not parse is an unexpected response; a dropped connection
+  is a network failure naming the endpoint. None of them reports an invalid admin token
 - 400, 404 and 409 become `invalid_request`, `not_found` and `conflict`, keeping the Worker's
   message
 - Any other status fails with the status and only the first 200 characters of the body
@@ -211,6 +214,22 @@ Layer: cli (unit). The display and the diff of `cli.md` §4 ("Displaying a defin
   quickly: unchanged leading and trailing lines are not compared pairwise
 - Comparing sets of definitions diffs each inbox that differs in ascending name order, leaves out
   equal ones, and shows an inbox on one side only against `/dev/null`
+
+## Definition file
+
+Layer: cli (unit, files in a temp directory). The file `pulse inbox diff` / `apply` read (`cli.md`
+§4.5).
+
+- A file with `subscribe`, `retention_seconds` and `schedules` reads as that definition, with the
+  name taken from `inbox`, whatever the file is called
+- A file with only `inbox` reads as `{ "subscribe": [] }`: an omitted `retention_seconds` or
+  `schedules` stays omitted
+- The display of a definition reads back as the same name and definition
+- An unknown key at the top level, or inside a subscribe rule, is rejected naming the key
+- A missing or invalid `inbox`, and a violation of the definition's schema (`retention_seconds`
+  below the minimum, a reserved source, a schedule's `cron`), are rejected naming the field
+- A file that is not JSON, or JSON that is not an object, is rejected naming the file
+- A file that does not exist is rejected naming the file
 
 ## Cloudflare authentication (non-interactive)
 
@@ -318,6 +337,69 @@ write definitions run with the schedule counts the admin API returns (`cli.md` �
 - `peek` does not change the event's state
 - The `--inbox <name>` global option selects the target inbox and passes it to the
   API as the `inbox` query parameter (shared by consumer commands such as listen / peek)
+
+## pulse inbox usage
+
+- `pulse inbox --help` (and `-h` after a subcommand) prints a usage that lists `show`, `diff` and
+  `apply`, to stderr, and exits 0, with no profile configured
+- `pulse inbox` without a subcommand, or with an unknown one, prints the usage and exits 1
+
+## pulse inbox show
+
+The Worker (`/admin/inboxes`) is mocked.
+
+- Writes the deployed definition to stdout as the display, keys in the display's order whatever
+  order the Worker sent them in, after `GET /admin/inboxes/{inbox}` with
+  `Authorization: Bearer <admin_token>` and no token in the URL
+- An undeclared inbox (404) exits 1 saying it is not declared, with nothing on stdout
+- A missing, extra or malformed inbox name exits 1 without a request
+- A profile without `admin_token` exits 1 pointing to `pulse setup`, without a request
+- Against a Worker that predates inbox definitions, exits 1 telling the user to run `pulse deploy`
+
+## pulse inbox diff
+
+The Worker (`/admin/inboxes`) is mocked; definition files are written to a temp directory.
+
+- A file equal to the deployed definition exits 0 with nothing on stdout, after one
+  `GET /admin/inboxes/{inbox}` with `Authorization: Bearer <admin_token>`
+- A file that differs only in key order (in the definition and inside `data`) exits 0, given with
+  `--file` rather than `-f` (the same option)
+- A file that differs exits 1 and writes the unified diff, labeled `deployed/<inbox>` and
+  `file/<inbox>`, to stdout
+- A file without `retention_seconds`, against a deployed explicit default, exits 1
+- A file for an undeclared inbox exits 1 and writes every line as added, against `/dev/null`
+- `diff` sends no `PUT` or `DELETE`
+- Exits 2, with nothing on stdout, for each error: no `-f`, an unknown option, a missing file, an
+  invalid file (both without a request), a profile without `admin_token` (pointing to
+  `pulse setup`), no profile configured, a profile that does not parse, an invalid `--profile`, a
+  Worker that predates inbox definitions (naming `pulse deploy`), a rejected admin token, an
+  unreachable Worker, and a response the CLI cannot read
+
+## pulse inbox apply
+
+The Worker (`/admin/inboxes`) and the Cloudflare API are mocked; definition files are written to a
+temp directory.
+
+- For an undeclared inbox, writes the diff against `/dev/null` to stderr, sends
+  `PUT /admin/inboxes/{inbox}` with `expected_revision: null` and the file's definition without
+  `inbox`, and writes `{ "inbox", "revision", "changed": true }` as the only line on stdout
+- For a declared inbox, sends `expected_revision` set to the revision it read, and replaces the
+  whole definition: a deployed `retention_seconds` or `schedules` absent from the file is gone
+- Writes to that inbox only: the other inboxes' definitions are unchanged
+- A file equal to the deployed definition (as `pulse inbox show` writes it) sends no `PUT`, says
+  so on stderr, and writes `changed: false` with the current revision
+- A 409 on the write exits 1 telling the user to re-run, with nothing on stdout
+- A 400 on the write exits 1 with the Worker's message
+- An invalid file, or no `-f`, exits 1 without a request
+- A profile without `admin_token` exits 1 pointing to `pulse setup`; a Worker that predates inbox
+  definitions exits 1 naming `pulse deploy`
+- A write that declares the instance's first schedule registers the Cron Trigger with the
+  environment's credential and notes the delay; one that removes the last schedule removes it
+- A write that leaves the schedule count on the same side of 0 makes no Cloudflare request, even
+  without a credential
+- A crossing with no Cloudflare credential exits 1 saying the definition is applied and naming
+  `pulse deploy`, with nothing on stdout; the definition is written and the trigger is left as it
+  was
 
 ## pulse inbox create / update / delete
 

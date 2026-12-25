@@ -87,12 +87,12 @@ currently published, unpinned and unverified, into a process that is at that mom
 Cloudflare credentials — a large blast radius bought for one saved keystroke, since the refresh
 already fails over to "run `wrangler login` and retry, or choose another auth method".
 
-Commands that write inbox definitions (`pulse inbox create` / `update` / `delete`, §4.2) need
-Cloudflare only to converge the Cron Trigger, and they never prompt for it, on a TTY or not: they
-use the saved method (wrangler's login state, refreshed as above, or the environment), then
-`CLOUDFLARE_API_TOKEN` with `CLOUDFLARE_ACCOUNT_ID` or the saved `cloudflare_account_id`. Their
-diagnostics go to stderr only. When neither yields a credential, the Cron Trigger is not converged
-and the command fails as §4.2 describes.
+Commands that write inbox definitions (`pulse inbox create` / `update` / `delete`, §4.2, and
+`pulse inbox apply`, §4.5) need Cloudflare only to converge the Cron Trigger, and they never prompt
+for it, on a TTY or not: they use the saved method (wrangler's login state, refreshed as above, or
+the environment), then `CLOUDFLARE_API_TOKEN` with `CLOUDFLARE_ACCOUNT_ID` or the saved
+`cloudflare_account_id`. Their diagnostics go to stderr only. When neither yields a credential, the
+Cron Trigger is not converged and the command fails as §4.2 describes.
 
 ### Profile selection
 
@@ -129,7 +129,7 @@ Division of responsibilities:
 
 ```text
 setup   = configure the instance (may create state: generate secrets, create profile)
-deploy  = apply code and configuration (creates no state: only reapplies saved state)
+deploy  = apply code (creates no state: only reapplies saved secrets; inbox definitions live in the Worker)
 connect = connect to a source (source-specific flow. GitHub uses the App Manifest flow)
 ```
 
@@ -394,18 +394,20 @@ accepts responsibility for the event.
 ## 4. Inbox operations
 
 Inbox definitions live in the deployed Worker (`architecture.md` §3.1). The commands in this
-section that read or write them — `pulse inbox list`, `create`, `update` and `delete`, and
-`pulse schedule list` and `trigger` — call the admin API (`api.md` §4) with
+section that read or write them — `pulse inbox list`, `create`, `update`, `delete`, `show`, `diff`
+and `apply`, and `pulse schedule list` and `trigger` — call the admin API (`api.md` §4) with
 `Authorization: Bearer <admin_token>`:
 
-- A profile without `admin_token` exits 1 and tells the user to run `pulse setup`, before any
-  request
+- A profile without `admin_token` exits 1 (2 for `pulse inbox diff`, §4.5) and tells the user to
+  run `pulse setup`, before any request
 - A Worker deployed before the inbox definition endpoints answers them with 401, as it answers an
   invalid admin token (`api.md` §4). Only when one of them answers 401 does the CLI read
   `GET /admin/status`: a 401 there, or a response with `inbox_definitions: true`, means the
   profile's admin token is not the deployed one; a response without `inbox_definitions` means the
   Worker is outdated, and the command tells the user to run `pulse deploy` with this version of
-  the CLI first. A request that succeeds costs no extra request
+  the CLI first. Any other outcome of `GET /admin/status` — another status, a body that does not
+  parse, a network failure — says nothing about the token, so it is reported as that failure, with
+  its status, rather than as an invalid token. A request that succeeds costs no extra request
 - A message from the Worker (a 400 names the field and the constraint) is printed as it is; the
   CLI branches only on the HTTP status
 - The CLI ignores fields it does not know at the top level of a response, so a Worker that adds one
@@ -440,6 +442,10 @@ A comparison is a unified diff of two such displays, line by line, with three li
 Several inboxes are compared one at a time in ascending name order, an inbox whose definitions are
 equal is left out, and an inbox present on one side only is shown whole as added or removed,
 against `/dev/null`.
+
+`pulse inbox --help` (or `-h` anywhere after `inbox`) prints the usage, which lists every
+subcommand, to stderr and exits 0; a missing or unknown subcommand prints it and exits 1. Neither
+needs a profile.
 
 ### 4.1 Reference
 
@@ -484,7 +490,8 @@ pulse inbox delete ci-watch
   writes the result back naming the revision it read. A nonexistent name (404) exits 1 telling the
   user to use `create`; a 409 means another write landed between the read and this one, and exits
   1 telling the user to re-run. A definition already equal to the result is not written
-- Settings other than the subscribe rules are written with a definition file (`pulse inbox apply`)
+- Settings other than the subscribe rules are written with a definition file
+  (`pulse inbox apply`, §4.5)
 - `delete` deletes the definition (`DELETE /admin/inboxes/{inbox}`; a nonexistent name exits 1).
   It does not delete events already stored server-side. Tells the user that inflow stops and
   remaining events will naturally expire via retention, under the default now that the inbox is
@@ -516,7 +523,8 @@ name would silently address an inbox that nothing writes to.
 
 Schedules are declared under `schedules` in an inbox's definition (`architecture.md` §3.2), which
 lives in the deployed Worker; they are written with the rest of the definition by
-`pulse inbox apply`, and `pulse inbox update` keeps them. `pulse schedule` reads and fires them.
+`pulse inbox apply` (§4.5), and `pulse inbox update` keeps them. `pulse schedule` reads and fires
+them.
 
 ```console
 pulse schedule list
@@ -582,6 +590,139 @@ event is marked `trigger: "manual"` and does not affect the cron firings
 - Any other failure (401, 5xx, a response that does not match the API's shape, a network failure)
   exits 1 with the status where there is one. A response body quoted in the message is cut to its
   first 200 characters, as a 5xx from the Cloudflare edge is a full HTML page
+
+### 4.5 Definition files (show / diff / apply)
+
+A consumer that owns an inbox keeps that inbox's definition in its own repository, as a file next
+to its code, and applies it to the instance. The deployed definition is still the one in effect
+(`architecture.md` §3.1); the file is how it is written. The file holds no secret, so it can be
+committed, and applying it touches no other inbox.
+
+```console
+pulse inbox show orca-router > pulse/orca-router.json   # the deployed definition, as a file
+pulse inbox diff -f pulse/orca-router.json              # what applying the file would change
+pulse inbox apply -f pulse/orca-router.json             # apply it
+```
+
+#### The definition file
+
+One inbox per file, in plain JSON (no comments):
+
+```json
+{
+  "inbox": "orca-router",
+  "subscribe": [{ "source": "github", "event_types": ["pull_request.*"] }],
+  "retention_seconds": 86400
+}
+```
+
+- `inbox` is required and names the inbox, under the inbox name rule. The name is taken from it,
+  never from the file's name, so renaming the file cannot point it at another inbox
+- The other keys are the inbox's definition (`architecture.md` §3.1, §3.2): `subscribe`,
+  `retention_seconds` and `schedules`, under the same rules as the Worker's. Any other key, at the
+  top level or inside a subscribe rule, is rejected (a schedule rejects one already): a misspelled
+  key is an error, not a setting that silently does nothing
+- The file is the whole definition. A key it leaves out is not kept from the deployed definition:
+  no `retention_seconds` means the default (24 hours), no `schedules` means none, and no
+  `subscribe` means `[]`
+- A file that cannot be read, is not JSON, or does not match is an error naming the file and, for
+  each violation, the field and the constraint. It is checked before any request. The limit of 50
+  schedules across the instance is the Worker's to check when the file is applied (`api.md` §4)
+- A schedule's `data` is part of the file and is returned by the admin API, so it never holds a
+  secret (`security.md` §2.1)
+
+The display (§4, "Displaying a definition") is a valid file. `pulse inbox show <inbox> > <file>`
+writes a file that `pulse inbox apply -f <file>` applies with no change, which is how an inbox
+declared earlier — with `pulse inbox create`, or migrated from a profile's `routing` — moves into a
+consumer's repository.
+
+The global `--inbox` option (§4.3) does not apply to these commands: the inbox is the argument of
+`show`, and the file's `inbox` for `diff` and `apply`.
+
+#### pulse inbox show
+
+```console
+pulse inbox show <inbox>
+```
+
+- Reads the inbox's deployed definition (`GET /admin/inboxes/{inbox}`) and writes it to stdout as
+  the display (§4), which is a definition file
+- An inbox the deployed definitions do not declare (404) exits 1 saying so, with nothing on stdout
+- The inbox name is required and is checked against the inbox name rule before any request; a
+  missing, extra or malformed argument, or an unknown option, exits 1
+
+#### pulse inbox diff
+
+```console
+pulse inbox diff -f <file>
+```
+
+`-f` is short for `--file`; the two are the same option, here and in `apply`.
+
+Compares a definition file with the deployed definition of the inbox it names, so that a
+consumer's startup script or CI can check that the deployed inbox is what its repository says:
+
+- Reads the file, then the inbox's deployed definition (`GET /admin/inboxes/{inbox}`), and writes a
+  unified diff of the two displays (§4) to stdout, the deployed definition labeled
+  `deployed/<inbox>` and the file `file/<inbox>`. An inbox the deployed definitions do not declare
+  is compared against `/dev/null`: every line of the file is added
+- "No difference" is the Worker's equality for a write (`api.md` §4): what `diff` calls equal,
+  `apply` does not write. An omitted `retention_seconds` and an explicit default differ
+- Nothing is written to the Worker
+- The exit code follows `diff(1)`: **0** when there is no difference (stdout is empty), **1** when
+  there is one (an undeclared inbox included), and **2** for every error: a missing `-f`, an
+  unknown option, a file that cannot be read or does not match, a profile that cannot be loaded or
+  has no `admin_token`, an outdated Worker, a rejected admin token, a network failure, a response
+  the CLI cannot read, and anything unexpected. Every other command exits 1 on an error; `diff`
+  cannot, since 1 must only ever mean "differs". It is its own exception boundary for that reason,
+  and an invalid global option (`--profile`, `--inbox`) given with it exits 2 as well
+
+#### pulse inbox apply
+
+```console
+pulse inbox apply -f <file>
+```
+
+Makes the file's definition the inbox's deployed definition, touching no other inbox:
+
+1. Reads and checks the file. A missing `-f`, an unknown option or an invalid file exits 1, before
+   any request
+2. Reads the inbox's deployed definition and revision (`GET /admin/inboxes/{inbox}`); 404 means
+   the inbox is not declared yet
+3. Writes the diff, as `diff` shows it, to stderr, or a note that the deployed definition is
+   already the file's
+4. Only when they differ, writes the file's definition with `PUT /admin/inboxes/{inbox}`, naming
+   the revision read in step 2 as `expected_revision` (`null` for an undeclared inbox). A 409 means
+   another write landed between the read and this one: nothing is written, and the command exits 1
+   telling the user to re-run it. A 400 — such as more than 50 schedules across the instance —
+   exits 1 with the Worker's message
+5. Converges the Cron Trigger when the write crossed 0 schedules, as §4.2 describes: with the
+   Cloudflare credential §1.1 describes and no prompt, and with the same notes. When it cannot, the
+   definition stays applied and the command exits 1 saying so and naming `pulse deploy`. Re-running
+   `apply` with the same file does not repair this: the deployed definition is already the file's,
+   so it reports no change, writes nothing and exits 0 without converging the trigger.
+   `pulse deploy` converges it
+6. Writes the result to stdout as one line of JSON:
+
+   ```json
+   {"inbox":"orca-router","revision":13,"changed":true}
+   ```
+
+   `revision` is the inbox's revision after the command (the one read in step 2 when nothing was
+   written) and `changed` whether this command wrote it. stdout carries this line only when the
+   command exits 0
+
+- There is no confirmation prompt, so a consumer's startup script can run `apply`; `diff` is the
+  check to run first
+- When nothing differs, nothing is written and no revision changes
+- The file replaces the whole definition: a `retention_seconds` or `schedules` deployed but absent
+  from the file is removed
+- When two repositories apply the same inbox name, the later apply wins: inboxes have no owner.
+  The compare-and-swap only keeps a write made between this command's read and its own from being
+  overwritten unseen
+- `apply` never deletes an inbox; `pulse inbox delete` does (§4.2)
+- A profile without `admin_token`, an outdated Worker, a rejected admin token or a network failure
+  exits 1 as for every command in §4
 
 ---
 

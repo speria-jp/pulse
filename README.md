@@ -148,10 +148,43 @@ redeploy; `pulse inbox list` shows what is deployed.
 Consumers pulling from one inbox compete for its events, so keep them interchangeable. If two
 jobs need the same event, give them two inboxes.
 
+## Keeping an inbox's definition in your repository
+
+What an inbox receives is part of how the consumer behind it works, so it belongs with that
+consumer's code. Keep one file per inbox in the consumer's repository, and apply it:
+
+```json
+{
+  "inbox": "pr-review",
+  "subscribe": [{ "source": "github", "event_types": ["pull_request.*"] }],
+  "retention_seconds": 259200
+}
+```
+
+```bash
+pulse inbox diff -f pulse/pr-review.json    # what would change: exit 0 none, 1 some, 2 error
+pulse inbox apply -f pulse/pr-review.json   # print that diff, then apply it
+pulse inbox show pr-review                  # what is deployed, in the same format
+```
+
+- The file is plain JSON holding the inbox's whole definition and nothing secret, so it can be
+  committed. Its name comes from `inbox`, not from the file name. `retention_seconds` is how long
+  events are kept, in seconds (at least 7200). A key the file leaves out is reset, not kept: no
+  `retention_seconds` means the default of 24 hours, no `schedules` means none
+- `apply` writes that one inbox and leaves every other inbox alone. It never deletes one; use
+  `pulse inbox delete`. Applying a file that matches what is deployed writes nothing
+- `diff` follows `diff(1)`: a startup script or CI job can run it to check the deployed inbox is
+  still what the repository says, since 1 always means a difference and never an error
+- To move an inbox you already have into a repository, write its current definition to the file:
+  `pulse inbox show pr-review > pulse/pr-review.json`
+- `apply` and `diff` need the profile's admin token, so run them where `pulse setup` has been run.
+  If two repositories apply the same inbox name, the later one wins
+
 ## Scheduled events
 
 An inbox can also receive events on a timer: a weekly report, a monthly cleanup. A schedule is
-part of the inbox's definition in the Worker, shown here as `pulse inbox show routine` displays it:
+part of the inbox's definition, declared under `schedules` in its definition file and applied with
+`pulse inbox apply -f` (comments are not allowed in the file; the one below is for this page):
 
 ```jsonc
 {
@@ -168,13 +201,21 @@ part of the inbox's definition in the Worker, shown here as `pulse inbox show ro
 event from the `schedule` source, so it waits there while your machine is asleep and is processed
 like any other event (`pulse run --inbox routine -- ./weekly-report.sh`).
 
+The Worker runs a Cron Trigger only while some inbox declares a schedule. So the `apply` that adds
+the instance's first schedule, or removes its last, also registers or removes that trigger, with
+your Cloudflare credential (the saved wrangler login, or `CLOUDFLARE_API_TOKEN`) and never a prompt.
+Without one, the definition is still applied, `apply` exits 1, and `pulse deploy` finishes the job.
+Re-running `apply` does not: the definition is already applied, so it reports no change and exits 0
+without touching the trigger.
+A new trigger can take up to 15 minutes to start firing.
+
 ```bash
 pulse schedule list                           # each schedule's next 3 times, in UTC and in local time
 pulse schedule trigger routine weekly_report  # fire it now, to test the consumer
 ```
 
 Both read what is deployed. **Never put a secret in `data`**: it is stored in plain text with the
-definition, and the admin API returns it.
+definition, the admin API returns it, and the definition file is meant to be committed.
 
 ## Sources
 
@@ -221,6 +262,7 @@ an event may have been sitting in the inbox for a while. See
 | `pulse event show` | Inspect one event's envelope metadata |
 | `pulse inbox list / peek` | Inspect inbox contents |
 | `pulse inbox create / update / delete` | Manage inboxes and their routing |
+| `pulse inbox show / diff / apply` | Read, compare and apply one inbox's definition file |
 | `pulse schedule list / trigger` | Check schedules' next times, or fire one now |
 | `pulse profile list / use / show` | Switch between instances |
 

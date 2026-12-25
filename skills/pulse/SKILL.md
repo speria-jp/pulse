@@ -158,11 +158,47 @@ pulse inbox delete ci-watch
 The `--subscribe` format is `<source>:<event_type_pattern>`, where `*` matches
 any event type. Multiple `--subscribe` flags can be specified.
 
+### Keeping an inbox's definition in a repository
+
+A consumer's repository can keep the definition of the inbox it consumes as a
+file, one inbox per file, in plain JSON:
+
+```json
+{
+  "inbox": "ci-watch",
+  "subscribe": [{ "source": "github", "event_types": ["push.*"] }],
+  "retention_seconds": 259200
+}
+```
+
+```bash
+# What applying the file would change (exit 0: nothing, 1: a difference, 2: an error)
+pulse inbox diff -f pulse/ci-watch.json
+
+# Apply it: prints the diff to stderr, then one line of JSON to stdout
+pulse inbox apply -f pulse/ci-watch.json
+
+# The deployed definition, in the same format; redirect it to start a file
+pulse inbox show ci-watch > pulse/ci-watch.json
+```
+
+- The file is the whole definition: a key it leaves out is reset, not kept
+  (no `retention_seconds` means the default, 24 hours; no `schedules` means none).
+  Unknown keys are rejected. The inbox name comes from `inbox`, not the file name
+- `apply` touches only that inbox, never deletes one, and writes nothing when the
+  file already matches. It does not prompt, so it can run in a startup script
+- Use `diff` to check the deployed inbox still matches the repository: exit 1
+  always means a difference, never an error
+- Both need the profile's admin token (`pulse setup`)
+
 ## Scheduled Events
 
 An inbox can also receive events on a timer. Schedules are declared under
 `schedules` in the inbox's definition, which is stored in the Worker
-(`pulse inbox show <inbox>` shows it). Their events are consumed like any other; the envelope has
+(`pulse inbox show <inbox>` shows it) and written with a definition file
+(`pulse inbox apply -f`, above). Each schedule is
+`{ "cron": "<five fields>", "timezone": "UTC", "data": <optional JSON> }`, with
+`cron` evaluated in UTC. Schedule events are consumed like any other; the envelope has
 `source: "schedule"`, `event_type: "<name>.fired"` and `subject.scheduled_at`
 (the scheduled time, in UTC). After an offline period several firings of one
 schedule may be waiting: use `scheduled_at` to decide whether to process each
@@ -223,6 +259,8 @@ pulse --profile production listen
 | Retry (failure) | `pulse retry <id> --lease <lease-id>` |
 | Peek without claiming | `pulse inbox peek` |
 | List inboxes | `pulse inbox list` |
+| Show an inbox's deployed definition | `pulse inbox show <inbox>` |
+| Compare / apply a definition file | `pulse inbox diff -f <file>` / `pulse inbox apply -f <file>` |
 | List schedules and their next times | `pulse schedule list` |
 | Fire a schedule now | `pulse schedule trigger <inbox> <name>` |
 | Show event details | `pulse event show <id>` |
