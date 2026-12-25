@@ -362,7 +362,8 @@ The Worker (`/admin/inboxes`) is mocked; definition files are written to a temp 
 
 - A file equal to the deployed definition exits 0 with nothing on stdout, after one
   `GET /admin/inboxes/{inbox}` with `Authorization: Bearer <admin_token>`
-- A file that differs only in key order (in the definition and inside `data`) exits 0
+- A file that differs only in key order (in the definition and inside `data`) exits 0, given with
+  `--file` rather than `-f` (the same option)
 - A file that differs exits 1 and writes the unified diff, labeled `deployed/<inbox>` and
   `file/<inbox>`, to stdout
 - A file without `retention_seconds`, against a deployed explicit default, exits 1

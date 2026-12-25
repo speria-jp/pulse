@@ -45,6 +45,7 @@ the profile's admin token).
 
 A definition file is one inbox's definition in JSON, named by its "inbox" key;
 \`pulse inbox show <inbox> > <file>\` writes one. Never put a secret in it.
+-f is short for --file.
 `;
 
 /**

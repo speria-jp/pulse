@@ -657,6 +657,8 @@ pulse inbox show <inbox>
 pulse inbox diff -f <file>
 ```
 
+`-f` is short for `--file`; the two are the same option, here and in `apply`.
+
 Compares a definition file with the deployed definition of the inbox it names, so that a
 consumer's startup script or CI can check that the deployed inbox is what its repository says:
 
