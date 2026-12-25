@@ -129,7 +129,7 @@ Division of responsibilities:
 
 ```text
 setup   = configure the instance (may create state: generate secrets, create profile)
-deploy  = apply code and configuration (creates no state: only reapplies saved state)
+deploy  = apply code (creates no state: only reapplies saved secrets; inbox definitions live in the Worker)
 connect = connect to a source (source-specific flow. GitHub uses the App Manifest flow)
 ```
 
