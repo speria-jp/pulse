@@ -698,7 +698,10 @@ Makes the file's definition the inbox's deployed definition, touching no other i
    exits 1 with the Worker's message
 5. Converges the Cron Trigger when the write crossed 0 schedules, as §4.2 describes: with the
    Cloudflare credential §1.1 describes and no prompt, and with the same notes. When it cannot, the
-   definition stays applied and the command exits 1 saying so and naming `pulse deploy`
+   definition stays applied and the command exits 1 saying so and naming `pulse deploy`. Re-running
+   `apply` with the same file does not repair this: the deployed definition is already the file's,
+   so it reports no change, writes nothing and exits 0 without converging the trigger.
+   `pulse deploy` converges it
 6. Writes the result to stdout as one line of JSON:
 
    ```json

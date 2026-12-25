@@ -205,6 +205,8 @@ The Worker runs a Cron Trigger only while some inbox declares a schedule. So the
 the instance's first schedule, or removes its last, also registers or removes that trigger, with
 your Cloudflare credential (the saved wrangler login, or `CLOUDFLARE_API_TOKEN`) and never a prompt.
 Without one, the definition is still applied, `apply` exits 1, and `pulse deploy` finishes the job.
+Re-running `apply` does not: the definition is already applied, so it reports no change and exits 0
+without touching the trigger.
 A new trigger can take up to 15 minutes to start firing.
 
 ```bash
