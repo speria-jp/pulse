@@ -1,11 +1,12 @@
 import { SELF, env } from "cloudflare:test";
-import { describe, expect, it, beforeAll, afterEach, vi } from "vitest";
+import { describe, expect, it, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import { Hono } from "hono";
 import { encrypt } from "./crypto.js";
 import { SCHEDULE_SOURCE } from "@pulse/shared";
 import { createIngressRouter } from "./ingress.js";
 import { createErrorHandler } from "./error-handler.js";
 import { findAdapter, isRegisteredSource } from "./registry.js";
+import { resetRoutingCache } from "./routing.js";
 import type { RoutingSnapshot } from "./inbox-definitions.js";
 import type { WorkerEnv } from "./ingress.js";
 import type { InboxDO } from "./inbox-do.js";
@@ -27,6 +28,12 @@ beforeAll(async () => {
     encrypted_client_id: await encrypt(ENCRYPTION_KEY, "test-client-id"),
     encrypted_client_secret: await encrypt(ENCRYPTION_KEY, "test-client-secret"),
   });
+});
+
+// The mocked default inboxes answer revisions of their own, so a revision one test leaves
+// in the isolate must not stand for another test's definitions
+beforeEach(() => {
+  resetRoutingCache();
 });
 
 const signBody = async (secret: string, body: string): Promise<string> => {
@@ -568,7 +575,10 @@ describe("routing (subscription filter)", () => {
       expect((await app.request(req, undefined, mockEnv)).status).toBe(200);
     }
 
-    expect(contexts[1]).toEqual({ source: "github", knownRevision: 7 });
+    expect(contexts).toEqual([
+      { source: "github", knownRevision: null },
+      { source: "github", knownRevision: 7 },
+    ]);
     expect(enqueued["held"]).toHaveLength(2);
   });
 

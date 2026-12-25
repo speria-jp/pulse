@@ -61,18 +61,19 @@ export const acceptRoutingSnapshot = (
 };
 
 /**
- * The current definitions, read from the default DO without the isolate cache: the
- * cron tick and the manual trigger run rarely, and act on what is declared now
- * (architecture.md §3.2). Throws when they cannot be read.
+ * The current definitions, for the cron tick and the manual trigger, which act on what
+ * is declared now (architecture.md §3.2). Unlike the consumer API they do not trust the
+ * cache for any time: every call asks the default DO, naming the revision this isolate
+ * holds, so a write is seen at once while an unchanged revision is neither sent nor
+ * parsed again. Throws when they cannot be read.
  */
 export const readCurrentRouting = async (
   namespace: DurableObjectNamespace<InboxDO>,
+  now: number,
 ): Promise<RoutingConfig> => {
-  const snapshot = await controlStub(namespace).getRouting(null);
-  if (!("config" in snapshot)) {
-    throw new Error(`routing revision ${snapshot.revision} arrived without its definitions`);
-  }
-  return RoutingConfigSchema.parse(JSON.parse(snapshot.config));
+  const base = held;
+  const snapshot = await controlStub(namespace).getRouting(base?.revision ?? null);
+  return acceptRoutingSnapshot(base, snapshot, now);
 };
 
 /** How long the consumer API trusts a cached "declared" (architecture.md §3.1). */

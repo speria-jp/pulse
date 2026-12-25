@@ -34,7 +34,7 @@ import {
   toScheduleTimestamp,
   findSchedule,
 } from "@pulse/shared";
-import type { GithubOwnerType } from "@pulse/shared";
+import type { GithubOwnerType, PulseError } from "@pulse/shared";
 import type { InboxDO } from "./inbox-do.js";
 import { encrypt, decrypt } from "./crypto.js";
 import { isRegisteredSource } from "./registry.js";
@@ -133,9 +133,15 @@ const invalidDefinitionMessage = (error: ZodError): string => {
 
 const validInboxName = (name: string): boolean => InboxNameSchema.safeParse(name).success;
 
-const invalidInboxName = { code: "invalid_request", message: INVALID_INBOX_NAME_MESSAGE } as const;
+const invalidInboxName: PulseError<"invalid_request"> = {
+  code: "invalid_request",
+  message: INVALID_INBOX_NAME_MESSAGE,
+};
 
-const undeclaredInbox = { code: "not_found", message: "the inbox is not declared" } as const;
+const undeclaredInbox: PulseError<"not_found"> = {
+  code: "not_found",
+  message: "the inbox is not declared",
+};
 
 // 256-bit random session nonce as hex.
 const generateSession = (): string => {
@@ -234,9 +240,9 @@ export const createAdminRouter = (
   // GET /admin/inboxes/:inbox — one inbox definition.
   router.get("/inboxes/:inbox", async (c) => {
     const inbox = c.req.param("inbox");
-    if (!validInboxName(inbox)) return c.json(invalidInboxName, 400);
+    if (!validInboxName(inbox)) return errorResponse(c, invalidInboxName);
     const entry = await controlStub(c.env).getInboxDefinition(inbox);
-    if (entry === null) return c.json(undeclaredInbox, 404);
+    if (entry === null) return errorResponse(c, undeclaredInbox);
     return c.json(InboxDefinitionResponseSchema.parse({ inbox, ...entry }));
   });
 
@@ -245,7 +251,7 @@ export const createAdminRouter = (
   // definitions, and writes nothing for an unchanged one.
   router.put("/inboxes/:inbox", async (c) => {
     const inbox = c.req.param("inbox");
-    if (!validInboxName(inbox)) return c.json(invalidInboxName, 400);
+    if (!validInboxName(inbox)) return errorResponse(c, invalidInboxName);
     // try-ok: the body is external input; an unparseable body is a 400, not a 500
     const raw: unknown = await c.req.json().catch(() => undefined);
     const parsed = PutInboxDefinitionRequestSchema.safeParse(raw);
@@ -268,7 +274,7 @@ export const createAdminRouter = (
   // drain under the default retention (architecture.md §4.6).
   router.delete("/inboxes/:inbox", async (c) => {
     const inbox = c.req.param("inbox");
-    if (!validInboxName(inbox)) return c.json(invalidInboxName, 400);
+    if (!validInboxName(inbox)) return errorResponse(c, invalidInboxName);
     const result = await controlStub(c.env).deleteInboxDefinition(inbox);
     if (!result.ok) return errorResponse(c, result.error);
     return c.json(DeleteInboxDefinitionResponseSchema.parse({ inbox, ...result.value }));
@@ -356,7 +362,7 @@ export const createAdminRouter = (
   router.post("/inboxes/:inbox/schedules/:name/trigger", async (c) => {
     const inbox = c.req.param("inbox");
     const name = c.req.param("name");
-    const schedule = findSchedule(await readCurrentRouting(c.env.INBOX), inbox, name);
+    const schedule = findSchedule(await readCurrentRouting(c.env.INBOX, now()), inbox, name);
     if (schedule === undefined) {
       return c.json({ code: "not_found", message: "unknown inbox or schedule" }, 404);
     }

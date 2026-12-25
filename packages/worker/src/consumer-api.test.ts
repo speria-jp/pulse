@@ -11,9 +11,10 @@
  * registry the router reads (architecture.md §3.1).
  */
 import { env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import type { InboxDO, DOResult, LeasedEvent } from "./inbox-do.js";
+import type { RoutingSnapshot } from "./inbox-definitions.js";
 import { LeasedEventSchema, type Envelope } from "@pulse/shared";
 import { createConsumerApiRouter } from "./consumer-api.js";
 import { consumerAuthMiddleware } from "./consumer-auth.js";
@@ -866,6 +867,53 @@ describe("inbox registry cache", () => {
 
     clock += 1;
     expect((await authedFetch(app, "GET", "/events")).status).toBe(404);
+  });
+});
+
+// ---
+// Definitions that cannot be read (architecture.md §3.1): a loud 500, never a 404 that
+// would make `pulse listen` exit on an inbox that may well be declared.
+// ---
+
+/** The real namespace, except that the default inbox answers `getRouting` with `getRouting`. */
+const bindingsWith = (getRouting: () => Promise<RoutingSnapshot>): Bindings => {
+  const defaultId = env.INBOX.idFromName("default");
+  const namespace = {
+    idFromName: (name: string) => env.INBOX.idFromName(name),
+    get: (id: DurableObjectId) => (id.equals(defaultId) ? { getRouting } : env.INBOX.get(id)),
+  } as unknown as DurableObjectNamespace<InboxDO>;
+  return { INBOX: namespace, CONSUMER_CREDENTIAL: TEST_CREDENTIAL };
+};
+
+describe("inbox definitions that cannot be read", () => {
+  beforeEach(() => {
+    resetRoutingCache();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    [
+      "a default inbox that throws",
+      async (): Promise<RoutingSnapshot> => {
+        throw new Error("default inbox unreachable (test)");
+      },
+    ],
+    [
+      "a body that does not parse",
+      async (): Promise<RoutingSnapshot> => ({ revision: 1_000, config: "{not json" }),
+    ],
+  ])("returns 500 internal for %s", async (_label, getRouting) => {
+    const app = buildApp("unreadable-definitions");
+    app.bindings = bindingsWith(getRouting);
+
+    const res = await authedFetch(app, "GET", "/events");
+
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as { code: string }).code).toBe("internal");
   });
 });
 

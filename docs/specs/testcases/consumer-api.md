@@ -26,6 +26,8 @@ Scope: the consumer API used by the CLI (hono routing + authentication). Layer: 
 - Within 60 seconds of the last read, a declared inbox is accepted without a Durable Object call;
   after that the next request asks again, naming the revision it holds
 - A deleted inbox is still accepted while the cache is fresh, and returns 404 once it has expired
+- Definitions that cannot be read (the `default` inbox's Durable Object throws, or returns a body
+  that does not parse) return 500 `internal`, not 404
 - The 404 body does not contain the rejected name (`api.md` §1)
 - The check covers every consumer endpoint, not just the polling ones — claim / ack / retry
   against an undeclared inbox return 404 as well

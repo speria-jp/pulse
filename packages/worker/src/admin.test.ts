@@ -9,7 +9,7 @@
  * InboxDO; response shape / validation is tested with an injected env + mock DO.
  */
 import { env as testEnv, runInDurableObject } from "cloudflare:test";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import {
   InboxConfigSchema,
@@ -21,6 +21,7 @@ import { createAdminRouter } from "./admin.js";
 import { createIngressRouter } from "./ingress.js";
 import { decrypt } from "./crypto.js";
 import type { InboxDO } from "./inbox-do.js";
+import { resetRoutingCache } from "./routing.js";
 import { buildScheduleEnvelope } from "./schedule.js";
 
 const TEST_ADMIN_TOKEN = "test-admin-token-12345678";
@@ -760,6 +761,11 @@ describe("POST /admin/inboxes/:inbox/schedules/:name/trigger", () => {
     for (const [inbox, definition] of Object.entries(TRIGGER_ROUTING.inboxes)) {
       await controlStub().putInboxDefinition(inbox, null, InboxConfigSchema.parse(definition));
     }
+  });
+
+  // The mocked default inboxes answer revision 1, which the real one may also be at
+  beforeEach(() => {
+    resetRoutingCache();
   });
 
   it("enqueues a manual firing and returns 201 with its event id", async () => {

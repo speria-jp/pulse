@@ -182,7 +182,7 @@ revision it already holds:
 | ingress | in the same Durable Object call that fetches the webhook secret; the definitions are sent only when the isolate does not hold the current revision | none |
 | consumer API (is the inbox declared?) | cached per isolate for 60 seconds; a name the cache does not declare is checked with the Durable Object before answering 404 | none for an added inbox; up to 60 seconds for a deleted one |
 | retention pass (§4.6) | asks for its own inbox's definition on every pass | none |
-| Cron Trigger tick and manual trigger (§3.2) | reads every definition on every tick or call | none |
+| Cron Trigger tick and manual trigger (§3.2) | asks on every tick or call; the definitions are sent only when the isolate does not hold the current revision | none |
 
 - An isolate parses a revision once, when it first receives it, as it parsed the binding once
   before. The ingress call happens before signature verification (`events.md` §5), so an

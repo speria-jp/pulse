@@ -6,15 +6,17 @@
  * `getRouting` with them; one writes them to the real default inbox.
  */
 import { env } from "cloudflare:test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LeasedEvent } from "@pulse/shared";
 import type { InboxDO } from "./inbox-do.js";
 import type { RoutingSnapshot } from "./inbox-definitions.js";
+import { resetRoutingCache } from "./routing.js";
 import { fireDueSchedules, type ScheduleEnv } from "./schedule.js";
 
 // The weekly schedule's firing: Monday 00:00 UTC (09:00 in Asia/Tokyo)
 const MONDAY_MIDNIGHT_UTC = Date.parse("2026-12-21T00:00:00Z");
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const weekly = { cron: "0 0 * * 1", timezone: "UTC" as const };
 
 const inboxStub = (name: string): DurableObjectStub<InboxDO> =>
@@ -28,7 +30,7 @@ const BROKEN_ID = { broken: true } as unknown as DurableObjectId;
  * `getRouting`, and the inbox named `broken`, if any, throws from `enqueue`.
  */
 const namespaceWith = (
-  getRouting: () => Promise<RoutingSnapshot>,
+  getRouting: (knownRevision: number | null) => Promise<RoutingSnapshot>,
   broken?: string,
 ): DurableObjectNamespace<InboxDO> =>
   ({
@@ -58,6 +60,12 @@ const logLines = (spy: { mock: { calls: unknown[][] } }): Record<string, unknown
   spy.mock.calls
     .map(([line]) => (typeof line === "string" && line.startsWith("{") ? JSON.parse(line) : null))
     .filter((line): line is Record<string, unknown> => line !== null);
+
+// The mocked default inboxes all answer revision 1, so a revision one test leaves in
+// the isolate must not stand for another test's definitions
+beforeEach(() => {
+  resetRoutingCache();
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -170,6 +178,41 @@ describe("fireDueSchedules", () => {
 
     const events = await inboxStub("fire-applied").peek({});
     expect(events.map((e) => e.source_event_id)).toEqual(["weekly_report:2026-12-21T00:00:00Z"]);
+  });
+
+  it("sees a definition written between two ticks on the second", async () => {
+    await fireDueSchedules({ INBOX: env.INBOX }, MONDAY_MIDNIGHT_UTC - 10 * MINUTE);
+    const control = inboxStub("default");
+    const put = await control.putInboxDefinition("fire-between", null, {
+      subscribe: [],
+      schedules: { weekly_report: weekly },
+    });
+    expect(put.ok).toBe(true);
+
+    await fireDueSchedules({ INBOX: env.INBOX }, MONDAY_MIDNIGHT_UTC);
+
+    expect(await inboxStub("fire-between").peek({})).toHaveLength(1);
+  });
+
+  it("fires by the revision it holds when no definitions body is sent", async () => {
+    const config = JSON.stringify({
+      inboxes: { "fire-held": { schedules: { daily: { cron: "0 0 * * *", timezone: "UTC" } } } },
+    });
+    const calls: Array<number | null> = [];
+    const getRouting = async (knownRevision: number | null): Promise<RoutingSnapshot> => {
+      calls.push(knownRevision);
+      return knownRevision === 7 ? { revision: 7 } : { revision: 7, config };
+    };
+
+    await fireDueSchedules({ INBOX: namespaceWith(getRouting) }, MONDAY_MIDNIGHT_UTC);
+    await fireDueSchedules({ INBOX: namespaceWith(getRouting) }, MONDAY_MIDNIGHT_UTC + DAY);
+
+    expect(calls).toEqual([null, 7]);
+    const events = await inboxStub("fire-held").peek({});
+    expect(events.map((e) => e.source_event_id)).toEqual([
+      "daily:2026-12-21T00:00:00Z",
+      "daily:2026-12-22T00:00:00Z",
+    ]);
   });
 
   it("logs schedule_fired once per stored event", async () => {

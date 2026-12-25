@@ -59,7 +59,7 @@ export const buildScheduleEnvelope = (firing: ScheduleFiring): Envelope => {
 const dueAt = async (env: ScheduleEnv, now: number): Promise<DueSchedule[]> => {
   // try-ok: logs and rethrows; nothing is swallowed (see above)
   try {
-    return dueSchedules(await readCurrentRouting(env.INBOX), now);
+    return dueSchedules(await readCurrentRouting(env.INBOX, now), now);
   } catch (err) {
     console.error(
       JSON.stringify({

@@ -49,6 +49,8 @@ Layer: unit for the adapter and routing evaluation, worker for the ingress endpo
 - An isolate that holds the current revision receives no definitions body, and routes by the
   revision it holds
 - Definitions whose body does not parse return 500 and store nothing
+- A snapshot without a definitions body for a revision the isolate does not hold fails the read
+  (a 500) rather than routing by definitions it never received
 - The response reports one `{ inbox, event_id, duplicate }` entry per matching inbox — each inbox
   issues its own ID for its own copy, so a single top-level `event_id` would name only the first
 
