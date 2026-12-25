@@ -90,8 +90,9 @@ const ConfigSchema = z.object({
   // callback (docs/specs/security.md §5.1). Saved by `pulse connect github` so a
   // later --recreate does not prompt again. Optional: only the github flow uses it.
   github_owner: GithubOwnerSchema.optional(),
-  // Routing config, injected into the worker at deploy time (architecture.md §3.1).
-  // Optional: when absent the worker defaults to "default" subscribing to everything.
+  // Legacy: the routing config of a profile written before inbox definitions moved to
+  // the Worker (cli.md §1.1). Read only by `pulse deploy` / `pulse setup`, which inject
+  // it so the Worker initializes its definitions from it, then remove it.
   routing: RoutingConfigSchema.optional(),
 });
 

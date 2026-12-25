@@ -141,41 +141,25 @@ Every event is copied to **all** inboxes whose rules match it (fan-out); an even
 nothing is dropped. Patterns are exact (`pull_request.opened`), prefix (`pull_request.*`), or
 everything (`*`).
 
-The rules live in your profile config, so they are reviewable and versionable:
-
-```jsonc
-{
-  "routing": {
-    "inboxes": {
-      "default":  { "subscribe": [{ "source": "github", "event_types": ["pull_request.*", "issues.*"] }] },
-      "ci-watch": { "subscribe": [{ "source": "github", "event_types": ["push.*"] }] }
-    }
-  }
-}
-```
-
-`pulse inbox create / update / delete` edit this file and redeploy for you. Editing it by hand
-works too — apply it with `pulse deploy`.
+The rules live in the deployed Worker, as one definition per inbox. `pulse inbox create / update /
+delete` write a single inbox's definition, leaving the other inboxes alone and needing no
+redeploy; `pulse inbox list` shows what is deployed.
 
 Consumers pulling from one inbox compete for its events, so keep them interchangeable. If two
 jobs need the same event, give them two inboxes.
 
 ## Scheduled events
 
-An inbox can also receive events on a timer: a weekly report, a monthly cleanup. Declare the
-schedule on the inbox in your profile config and apply it with `pulse deploy`:
+An inbox can also receive events on a timer: a weekly report, a monthly cleanup. A schedule is
+part of the inbox's definition in the Worker, shown here as `pulse inbox show routine` displays it:
 
 ```jsonc
 {
-  "routing": {
-    "inboxes": {
-      "routine": {
-        "schedules": {
-          // every Monday at 00:00 UTC, which is 09:00 in Asia/Tokyo
-          "weekly_report": { "cron": "0 0 * * 1", "timezone": "UTC", "data": { "prompt": "Summarize last week's merged PRs" } }
-        }
-      }
-    }
+  "inbox": "routine",
+  "subscribe": [],
+  "schedules": {
+    // every Monday at 00:00 UTC, which is 09:00 in Asia/Tokyo
+    "weekly_report": { "cron": "0 0 * * 1", "timezone": "UTC", "data": { "prompt": "Summarize last week's merged PRs" } }
   }
 }
 ```
@@ -189,9 +173,8 @@ pulse schedule list                           # each schedule's next 3 times, in
 pulse schedule trigger routine weekly_report  # fire it now, to test the consumer
 ```
 
-`pulse schedule list` reads your local profile config, so you can check a UTC conversion before
-deploying it; `trigger` fires what is deployed. **Never put a secret in `data`**: it is stored in a
-plain text Worker binding that anyone who can view the Worker in the Cloudflare dashboard can read.
+Both read what is deployed. **Never put a secret in `data`**: it is stored in plain text with the
+definition, and the admin API returns it.
 
 ## Sources
 
@@ -229,7 +212,7 @@ an event may have been sitting in the inbox for a while. See
 | | |
 |---|---|
 | `pulse setup` | Deploy and configure an instance (idempotent) |
-| `pulse deploy` | Redeploy the Worker code and routing config |
+| `pulse deploy` | Redeploy the Worker code |
 | `pulse connect <source>` | Connect a source |
 | `pulse listen` | Stream event notifications as JSONL |
 | `pulse claim` / `ack` / `retry` | Lease an event, then complete or release it |
@@ -251,8 +234,13 @@ Each instance is a profile under `~/.config/pulse/`:
 ```text
 ~/.config/pulse/
   current                       # the default profile name
-  profiles/my-pulse/config.json # endpoint, credentials, routing (mode 0600)
+  profiles/my-pulse/config.json # endpoint and credentials (mode 0600)
 ```
+
+Inbox definitions are not in the profile: they live in the Worker. A profile written by an earlier
+version may still have `routing`; the next `pulse deploy` moves it into the Worker and removes it
+from the profile. After that, do not deploy the instance with an older CLI, whose Worker would
+ignore the definitions.
 
 The Cloudflare API token is never stored — it is resolved from wrangler or the environment each
 time. The GitHub App's private key and webhook secret never leave the Worker.

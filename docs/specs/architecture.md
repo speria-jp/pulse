@@ -251,7 +251,10 @@ interchangeable (§3) still applies, so mix them only when one consumer handles 
   reads the definitions. As with the rest of the definitions, a broken one fails loudly
 
 **Firing model.** The Worker carries a single Cron Trigger, `* * * * *`, and only while at least
-one schedule is declared (`pulse deploy` registers and removes it, `cli.md` §2.2). On every tick,
+one schedule is declared. The CLI registers and removes it, since that takes a Cloudflare credential
+the admin token does not carry: `pulse deploy` converges it from the deployed definitions
+(`cli.md` §2.2), and a command that writes a definition converges it when the instance's schedule
+count crosses 0 ↔ 1 or more (`cli.md` §4.2). On every tick,
 with `now` the tick's scheduled time, the Worker evaluates every schedule. For each, it takes the
 **latest scheduled time in the lookback window (now − 60 minutes, now]**, if there is one, and
 enqueues it only when the whole minutes elapsed since that time are one of the **retry offsets
@@ -611,13 +614,23 @@ Cloudflare button) is not supported.
   redeployments **reuse the same values**. setup is idempotent: it inspects the current state
   and runs only the steps that are needed. Code-only updates are done via `pulse deploy`
   (`docs/specs/cli.md` §2).
-- The routing configuration (§3.1) is also read from the profile config and injected into
-  the same version upload as a plain text binding (it is not a secret). The Worker reads it only
-  to initialize the inbox definitions; after that, definitions change through the admin API
-  (§3.1), and a later deploy's binding is ignored.
-- When any schedule is declared (§3.2), the CLI registers the Worker's single `* * * * *` Cron
-  Trigger after the upload, and removes it when none remain. A from-source deployment manages its
-  own triggers.
+- Inbox definitions are not part of a deploy: they live in the `default` inbox's Durable Object
+  and change through the admin API (§3.1). The routing configuration used to be kept in the
+  profile and injected into every version upload as a plain text binding. **Migration:** a profile
+  that still has it injects it once more, as `ROUTING_CONFIG`; the Worker initializes its
+  definitions from that binding on the first read; the CLI reads the definitions back with
+  `GET /admin/inboxes` and only then removes the routing from the profile, and from then on deploys
+  no routing. A deploy whose routing matches the binding last deployed keeps routing unchanged
+  across the migration; one that differs takes effect, as any deploy of a changed profile did. A
+  new instance has no routing to inject and initializes to the implicit default
+  (`cli.md` §1.1, §2.2). A from-source deployment can migrate the same way by setting the binding.
+- An older CLI (one that predates inbox definitions in the Worker) still deploys Worker code that
+  reads only the binding. Deploying a migrated instance with it makes that Worker ignore every
+  stored definition until a current CLI deploys again, and nothing on the new side can prevent
+  it: **once an instance has migrated, do not deploy it with an older CLI**.
+- After the upload, the CLI converges the Worker's single `* * * * *` Cron Trigger to the deployed
+  definitions: registered while they declare any schedule, removed when none remain (§3.2). A
+  from-source deployment manages its own triggers.
 - The Worker is fail-closed: if a required secret is not configured, it rejects all
   requests (a safeguard against missing secrets when deploying from source yourself).
 

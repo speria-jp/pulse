@@ -27,11 +27,25 @@ The Cloudflare API and GitHub are mocked.
   (does not open a browser or issue a session)
 - If the Cloudflare API fails, exits non-zero with an error on stderr, and does not leave the
   config file in a half-written state
-- When the profile declares a schedule, registers the Cron Trigger after the deploy, as
-  `pulse deploy` does
+- When the deployed definitions declare a schedule (here initialized from the profile's
+  `routing`), registers the Cron Trigger after the deploy, as `pulse deploy` does
 - When reading or updating the Cron Triggers fails, exits non-zero with Cloudflare's error message
   and a note that re-running the deploy converges, and the profile is already saved with the
-  secrets that were deployed (the sync runs after config.json is written)
+  secrets that were deployed, and already migrated (no `routing`)
+- A profile with `routing` injects it as `ROUTING_CONFIG`; after propagation is confirmed, setup
+  reads `GET /admin/inboxes` with `Authorization: Bearer <admin_token>` and no token in the URL,
+  before the Cron Triggers and the github status, then removes `routing` from the profile, keeping
+  the secrets, and says the definitions live in the Worker (`pulse inbox show`)
+- A first setup injects no `ROUTING_CONFIG` and reads the definitions with the admin token it
+  generated
+- When the profile's `routing` differs from the deployed definitions, warns with the unified diff
+  (`--- /dev/null` / `+++ profile/<inbox>` for an inbox only the profile has) and still removes
+  `routing`
+- When `GET /admin/inboxes` fails, exits 1 saying the profile was not changed and naming
+  `pulse setup`; the profile keeps `routing` and holds the deployed secrets, and no Cron Trigger
+  is read or written
+- A propagation timeout exits 1 telling the user to re-run `pulse setup`, without reading the
+  definitions, and the profile keeps `routing`
 
 ### encryption key safety (`security.md` §6.1)
 
@@ -61,9 +75,26 @@ The Cloudflare API is mocked.
 - Does not touch the GitHub App or Manifest flow (does not open a browser)
 - Injects a new `DEPLOY_ID` and waits until `GET /admin/status` returns it,
   confirming propagation
-- Includes the config's `routing` as a plain text binding in the version upload
-  (shared by setup / deploy)
+- Includes the profile's `routing`, while it has one, as the `ROUTING_CONFIG` plain text binding
+  in the version upload, and omits the binding for a profile without it; the deploy after a
+  migration carries no `ROUTING_CONFIG`
 - If `routing` is malformed, exits with an error before deploying
+- A propagation timeout exits 1 telling the user to re-run `pulse deploy`, with no
+  `/admin/inboxes` request, no Cron Trigger write, and the profile's `routing` kept
+- After propagation, reads `GET /admin/inboxes` with `Authorization: Bearer <admin_token>` and no
+  token in the URL, after the `/admin/status` that confirmed it and before the Cron Triggers
+- Removes `routing` from the profile once that read succeeded, leaving every other field as it
+  was, and says the definitions live in the Worker (`pulse inbox show`); no warning when the
+  deployed definitions match it
+- A field another command wrote to the profile while the deploy ran (`github_owner` from
+  `pulse connect`) is kept when `routing` is removed
+- When they differ, warns that the deployed definitions are in effect and the profile's routing
+  is not used, with a unified diff per differing inbox in ascending name order (an inbox only in
+  the profile against `/dev/null`), and still removes `routing`
+- When `GET /admin/inboxes` fails, exits 1 saying the profile was not changed: `routing` is kept
+  and no Cron Trigger is written
+- Counts schedules in the deployed definitions, not the profile: a profile without `routing` over
+  a Worker whose definitions declare a schedule registers the trigger
 - With a schedule declared and no Cron Trigger, registers exactly `* * * * *` after the script
   upload, and says the trigger may take up to 15 minutes to start firing
 - With a schedule declared and the trigger already registered, writes nothing and does not repeat
@@ -71,7 +102,8 @@ The Cloudflare API is mocked.
 - With no schedule declared and the trigger registered, removes it (writes `[]`) and says so
 - With no schedule and no trigger, writes nothing
 - When reading or updating the Cron Triggers fails, exits non-zero after the script upload, with
-  Cloudflare's error message and a note that re-running the deploy converges
+  Cloudflare's error message and a note that re-running the deploy converges; the profile has
+  already been migrated
 - An invalid schedule (an invalid cron, a timezone other than `"UTC"`) exits with an error before
   any Cloudflare API call
 
@@ -137,6 +169,77 @@ temp HOME / `PULSE_WRANGLER_BIN`).
 - A failed refresh says so and names the fix; otherwise the wrangler option merely disappears
   from the auth menu, which reads as "pulse forgot I am logged in"
 
+## Admin API client
+
+Layer: cli (unit, in-process against a mock Worker). The client behind every command that reads or
+writes inbox definitions (`cli.md` §4).
+
+- Sends the admin token as `Authorization: Bearer <admin_token>` and never in the URL
+- A success response is parsed into the shared response schema and needs no other request
+- An unknown field at the top level of a response is ignored; an unknown field inside a definition
+  is an unexpected response
+- A `PUT` sends its body as JSON, and inbox names are encoded into the path
+- A 401 from an inbox definition endpoint (or the schedule trigger) reads `GET /admin/status`, with
+  the same token: a 401 there, a response with `inbox_definitions: true`, or a status that cannot
+  be read report an invalid admin token, with the status; a response without `inbox_definitions`
+  reports an outdated Worker and names `pulse deploy`
+- 400, 404 and 409 become `invalid_request`, `not_found` and `conflict`, keeping the Worker's
+  message
+- Any other status fails with the status and only the first 200 characters of the body
+- A success body that is not JSON, or does not match the schema, fails as an unexpected response
+- A network failure is returned as a failure naming the endpoint, not thrown
+- A profile without `admin_token` gives no client, and the error names `pulse setup --name <worker>`
+
+## Definition display and diff
+
+Layer: cli (unit). The display and the diff of `cli.md` §4 ("Displaying a definition").
+
+- A definition is written with the keys `inbox`, `subscribe`, `retention_seconds`, `schedules` in
+  that order, and `cron`, `timezone`, `data` in each schedule, whatever order they arrived in, with
+  a two-space indent and a final newline
+- Schedule names and the keys of every object inside `data` are in ascending order; arrays keep
+  their order
+- Integer-like schedule names and `data` keys (`"10"`, `"9"`) are ordered as strings, not first in
+  numeric order as `JSON.stringify` would write them
+- An empty `subscribe` is written as `[]`; an omitted `retention_seconds` or `schedules` is left
+  out, and an empty `schedules` is written as `{}`
+- The display parses back to the same definition
+- Equal texts give an empty diff; a changed line gives one hunk with three lines of context;
+  against an empty text every line is added (or removed), with a `0,0` range
+- Changes more than six unchanged lines apart are separate hunks; six or fewer share one
+- Two texts of about 20,000 lines that differ in one middle line give the same one-hunk diff,
+  quickly: unchanged leading and trailing lines are not compared pairwise
+- Comparing sets of definitions diffs each inbox that differs in ascending name order, leaves out
+  equal ones, and shows an inbox on one side only against `/dev/null`
+
+## Cloudflare authentication (non-interactive)
+
+Layer: cli (unit. A temp HOME holds the wrangler config, and `PULSE_WRANGLER_BIN` makes the refresh
+fail). The auth of the commands that write inbox definitions (`cli.md` §1.1).
+
+- With the saved method `wrangler` and a saved account, uses wrangler's token
+- When that token cannot be refreshed, says so on stderr and falls back to `CLOUDFLARE_API_TOKEN`
+  with the saved account
+- With the saved method `env`, uses `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID` over the
+  saved account
+- With no saved method, uses the environment
+- With no wrangler login and no token, or a token but no account anywhere, fails naming
+  `CLOUDFLARE_API_TOKEN`, without prompting even when stdin is a TTY
+- Writes nothing to stdout, including the wrangler refresh's diagnostics
+
+## Cron Trigger after a definition write
+
+Layer: cli (unit, in-process against a mock Cloudflare API). The convergence the commands that
+write definitions run with the schedule counts the admin API returns (`cli.md` §4.2).
+
+- When the counts do not cross 0 (0 → 0, 2 → 3, 1 → 1), does nothing: no Cloudflare request, and
+  no credential is needed
+- 0 → 1 registers the single `* * * * *` trigger with the non-interactive credential; 2 → 0
+  removes it
+- A crossing with no credential available fails without a request, saying the definition is
+  applied and naming `pulse deploy` and `CLOUDFLARE_API_TOKEN`
+- A failing Cloudflare call fails with Cloudflare's message and names `pulse deploy`
+
 ## Config and profiles
 
 - Reads the config of the profile specified with `--profile <name>`
@@ -201,42 +304,61 @@ temp HOME / `PULSE_WRANGLER_BIN`).
 ## pulse inbox list / peek
 
 - `list` shows each inbox's counts (pending / leased / dead letter)
-- `list` shows every inbox declared in the routing config, one inbox per line
-  (only the selected inbox if routing is unset)
+- `list` shows every inbox in the deployed definitions (`GET /admin/inboxes`, with
+  `Authorization: Bearer <admin_token>` and no token in the URL), one inbox per line in ascending
+  name order, each with its subscribe rules, counting each through peek
+- `list` ignores the profile's `routing`: an inbox only the profile declares is not listed
 - `list` includes each inbox's effective `retention_seconds` (the default when the inbox declares
   none)
-- `list` includes each inbox's schedule names as `schedules` in the config's key order, an empty array for
-  an inbox without schedules and when routing is unset
+- `list` includes each inbox's schedule names as `schedules` in ascending order, an empty array for
+  an inbox without schedules
+- `list` on a profile without `admin_token` exits 1 pointing to `pulse setup`, without a request
+- `list` against a Worker that predates inbox definitions (401, then a status without
+  `inbox_definitions`) exits 1 telling the user to run `pulse deploy`, and writes nothing to stdout
 - `peek` does not change the event's state
 - The `--inbox <name>` global option selects the target inbox and passes it to the
   API as the `inbox` query parameter (shared by consumer commands such as listen / peek)
 
 ## pulse inbox create / update / delete
 
-The Cloudflare API is mocked (verifies that deploy is actually run).
+The Worker (`/admin/inboxes`) and the Cloudflare API are mocked.
 
-- `create` appends the inbox to the config's routing and runs deploy
-  (the new inbox appears in the version upload's ROUTING_CONFIG)
-- `create` without `--subscribe` exits with an error
-- `create` with an existing name exits with an error, telling the user to use update
-- `create` on a profile with no routing set materializes the implicit default catch-all
-  as an explicit rule in the config before adding the new one
-- `update` replaces the subscribe rules and runs deploy
-- `update` keeps the inbox's `retention_seconds`
-- `update` keeps the inbox's `schedules`
-- `update` with a nonexistent name exits with an error, telling the user to use create
-- `delete` removes the inbox from routing and runs deploy, telling the user that
-  remaining events will be cleared by retention
-- `delete` with a nonexistent name exits with an error
-- With `--no-deploy`, only edits the config and does not call the Cloudflare API
-- An invalid `--subscribe` format (no source, invalid pattern) exits with an error without
-  changing the config
+- `create` sends `PUT /admin/inboxes/{inbox}` with `expected_revision: null` and only the subscribe
+  rules, with `Authorization: Bearer <admin_token>` and no token in the URL; it writes nothing to
+  stdout, deploys nothing, and makes no Cloudflare request
+- `create` without `--subscribe` exits with an error, without a request
+- `create` with an existing name (409) exits 1, telling the user to use update
+- `update` reads `GET /admin/inboxes/{inbox}`, then writes it back with `expected_revision` set to
+  the revision it read and only the subscribe rules replaced: `retention_seconds` and `schedules`
+  (with `data`) are kept
+- `update` with a nonexistent name (404) exits 1, telling the user to use create, and writes nothing
+- `update` whose write gets 409 exits 1 telling the user to re-run
+- `delete` sends `DELETE /admin/inboxes/{inbox}` and tells the user that remaining events will be
+  cleared by retention
+- `delete` with a nonexistent name (404) exits 1
+- `--no-deploy` is rejected as an unknown option, before any request
+- An invalid `--subscribe` format (no source, invalid pattern) exits with an error without any
+  request
+- Each command on a profile without `admin_token` exits 1 pointing to `pulse setup`, without a
+  request
+- Against a Worker that predates inbox definitions (401, then a status without
+  `inbox_definitions`), exits 1 telling the user to run `pulse deploy`
+- Deleting the inbox that holds the instance's last schedule removes the Cron Trigger (writes `[]`)
+  with the environment's credential, and says so
+- A write that leaves the schedule count above 0 makes no Cloudflare request, even without a
+  credential
+- A crossing with no Cloudflare credential exits 1 saying the definition is applied and naming
+  `pulse deploy`; the definition is written and the trigger is left as it was, and stdout is empty
+- With the saved method `wrangler`, uses wrangler's token without a prompt and writes nothing to
+  stdout
 
 ## pulse schedule list
 
-- Lists every schedule in the local profile config, one line of JSONL per schedule, in config
-  order across inboxes, with `inbox`, `schedule`, `cron`, `timezone`, `local_time_zone` and the
-  next three times; an inbox without schedules contributes nothing
+- Lists every schedule the deployed definitions declare, read with `GET /admin/inboxes`
+  (`Authorization: Bearer <admin_token>`, no token in the URL), one line of JSONL per schedule,
+  inboxes in ascending name order and each inbox's schedules in ascending name order, with
+  `inbox`, `schedule`, `cron`, `timezone`, `local_time_zone` and the next three times; an inbox
+  without schedules contributes nothing
 - Evaluates `cron` in UTC and shows each time in UTC and in the process's zone, with its weekday:
   under `TZ=Asia/Tokyo`, `0 23 * * 1` gives Monday 23:00 UTC and Tuesday 08:00 +09:00
 - The next times are strictly after now (`PULSE_SCHEDULE_NOW`): at Monday 00:00 UTC, `0 0 * * 1`
@@ -246,15 +368,18 @@ The Cloudflare API is mocked (verifies that deploy is actually run).
   after it, with `utc` unchanged
 - Under an unknown `TZ`, `local_time_zone` is still a string and local times are shown in UTC
   (`local` ends in `+00:00`)
-- Makes no request to the Worker, and does not show `data`
-- With no `routing`, or with inboxes but no schedules, writes nothing to stdout, notes it on
-  stderr, and exits 0
+- Makes no other request, and does not show `data`
+- Ignores the profile's `routing`: a schedule only the profile declares is not listed
+- With no deployed inbox declaring a schedule, writes nothing to stdout, notes it on stderr, and
+  exits 0
+- A profile without `admin_token` exits 1 pointing to `pulse setup`, without a request
+- Against a Worker that predates inbox definitions, exits 1 telling the user to run `pulse deploy`
 - A `PULSE_SCHEDULE_NOW` that does not parse, or has no `Z` or offset, exits non-zero
-- An extra argument exits non-zero
+- An extra argument exits non-zero, before any request
 - `pulse schedule --help` and `pulse schedule list --help` print the usage to stderr and exit 0,
-  without a profile;
-  the usage says `data` is a plain text binding visible in the Cloudflare dashboard and must not
-  hold a secret, and that `list` reads the local profile config
+  without a profile; the usage says `list` reads the deployed inbox definitions, and that `data` is
+  returned by the admin API and must not hold a secret (it no longer mentions the Cloudflare
+  dashboard)
 - `pulse schedule` with no subcommand, or an unknown one, prints the usage and exits non-zero
 - `pulse --help` lists the `schedule` command
 
@@ -265,11 +390,11 @@ The Worker (`/admin/*`) is mocked.
 - Sends `POST /admin/inboxes/{inbox}/schedules/{name}/trigger` with
   `Authorization: Bearer <admin_token>` and no token in the URL, and writes the 201 response as
   one line of JSON to stdout
-- A 404 exits non-zero saying the deployed config does not declare the schedule; when the local
-  profile config declares it, the message says to run `pulse deploy`, and otherwise it says the
-  local config does not declare it either. A plain-text 404 (a Worker that predates the
-  endpoint) is handled the same way
-- A 401 exits non-zero with the status
+- A 404 exits 1 saying the deployed definitions do not declare the schedule and pointing to
+  `pulse inbox show <inbox>`; the message does not mention the profile
+- A 401 reads `GET /admin/status`; when that is 401 too, exits 1 with the status
+- A 401 from a Worker that predates inbox definitions (a status without `inbox_definitions`) exits 1
+  telling the user to run `pulse deploy`
 - A 5xx with a long body (an HTML page) exits non-zero with the status and quotes only the first
   200 characters of the body
 - A success response that does not match the API's shape exits non-zero and writes nothing to

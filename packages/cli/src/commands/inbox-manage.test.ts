@@ -1,110 +1,71 @@
 /**
  * Testcases: docs/specs/testcases/cli.md §pulse inbox create / update / delete
- * Runs against a mock Cloudflare API ({mock}/cf) and a mock worker endpoint ({mock}),
- * verifying that management commands edit the config's routing and run deploy.
+ * Runs against a mock Worker ({mock}/admin/inboxes) and a mock Cloudflare API
+ * ({mock}/cf), verifying that the commands write definitions through the admin API
+ * and touch Cloudflare only to converge the Cron Trigger.
  */
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   makeConfigDir,
   runCli,
   startMockServer,
-  type MockHandler,
   type MockRequest,
+  type MockResponse,
   type MockServer,
   type TestConfigDir,
 } from "../test/helpers.js";
-import { SUPPORTED_SOURCES } from "../sources.js";
+import { mockInboxDefinitions, type MockInboxDefinitions } from "../test/mock-inbox-definitions.js";
 
 const ACCOUNT_ID = "test-account-id";
 const API_TOKEN = "test-api-token";
-const WORKER_SCRIPT = "// dummy worker bundle for tests\nexport default { fetch: () => {} };\n";
+const ADMIN_TOKEN = "saved-admin-token";
 
-let bundleDir: string;
-let bundlePath: string;
+const SCHEDULES_PATH = /^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+\/schedules$/;
 
-beforeAll(async () => {
-  bundleDir = await mkdtemp(join(tmpdir(), "pulse-bundle-"));
-  bundlePath = join(bundleDir, "worker.js");
-  await writeFile(bundlePath, WORKER_SCRIPT);
-});
-
-afterAll(async () => {
-  await rm(bundleDir, { recursive: true, force: true });
-});
-
-const cloudflareHandler = (): MockHandler => {
-  let deployId: string | null = null;
-  return (req) => {
-    // No Cron Triggers registered; these tests declare no schedules
-    if (/^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+\/schedules$/.test(req.path)) {
-      return { body: { success: true, result: { schedules: [] } } };
-    }
-    if (req.method === "PUT" && /^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+$/.test(req.path)) {
-      deployId = req.body.match(/"name":"DEPLOY_ID","text":"([^"]+)"/)?.[1] ?? deployId;
-      return { body: { success: true, result: {} } };
-    }
-    if (
-      req.method === "POST" &&
-      /^\/cf\/accounts\/[^/]+\/workers\/scripts\/[^/]+\/subdomain$/.test(req.path)
-    ) {
-      return { body: { success: true, result: {} } };
-    }
-    if (req.method === "GET" && /^\/cf\/accounts\/[^/]+\/workers\/subdomain$/.test(req.path)) {
-      return { body: { success: true, result: { subdomain: "test" } } };
-    }
-    if (req.method === "GET" && req.path === "/admin/status") {
-      return { body: { deploy_id: deployId } };
-    }
-    return { status: 404, body: { message: `unexpected request: ${req.method} ${req.path}` } };
-  };
-};
-
-const scriptUploads = (server: MockServer): MockRequest[] =>
-  server.requests.filter((r) => r.method === "PUT" && r.path.includes("/workers/scripts/"));
-
-const profileConfig = (endpoint: string, routing?: object): Record<string, unknown> => ({
+const profileConfig = (endpoint: string): Record<string, unknown> => ({
   worker_name: "pulse-inbox",
   endpoint,
   inbox: "default",
   credential: "saved-credential",
   encryption_key: "saved-encryption-key",
-  admin_token: "saved-admin-token",
+  admin_token: ADMIN_TOKEN,
   cloudflare_account_id: ACCOUNT_ID,
   cloudflare_auth: "env",
-  ...(routing !== undefined ? { routing } : {}),
 });
 
-const manageEnv = (server: MockServer, configDir: string): Record<string, string> => ({
-  PULSE_CONFIG_DIR: configDir,
-  PULSE_CLOUDFLARE_API: `${server.url}/cf`,
-  PULSE_DEPLOY_ENDPOINT: server.url,
-  PULSE_WORKER_BUNDLE: bundlePath,
-  PULSE_POLL_INTERVAL_MS: "25",
-  PULSE_NO_BROWSER: "1",
-  CLOUDFLARE_API_TOKEN: API_TOKEN,
-  CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID,
-});
+const DEFAULT_ONLY = { default: { subscribe: [{ source: "github", event_types: ["*"] }] } };
 
-const readRouting = async (configDir: string): Promise<Record<string, unknown> | undefined> => {
-  const raw = await readFile(join(configDir, "profiles", "pulse-inbox", "config.json"), "utf-8");
-  return (JSON.parse(raw) as { routing?: Record<string, unknown> }).routing;
-};
-
-const EXISTING_ROUTING = {
-  inboxes: {
-    default: { subscribe: [{ source: "github", event_types: ["*"] }] },
-  },
-};
+const WEEKLY = { weekly_report: { cron: "0 0 * * 1", timezone: "UTC", data: { prompt: "PRs" } } };
 
 describe("pulse inbox create / update / delete", () => {
   let server: MockServer;
   let config: TestConfigDir;
+  let definitions: MockInboxDefinitions;
+  let crons: string[];
+  // Overrides the mock Worker's answer, for paths it returns non-null for
+  let override: ((req: MockRequest) => MockResponse | null) | undefined;
 
   beforeEach(async () => {
-    server = await startMockServer(cloudflareHandler());
+    definitions = mockInboxDefinitions({ adminToken: ADMIN_TOKEN, initial: DEFAULT_ONLY });
+    crons = [];
+    override = undefined;
+    server = await startMockServer((req) => {
+      const overridden = override?.(req);
+      if (overridden) return overridden;
+      const answered = definitions.handle(req);
+      if (answered !== null) return answered;
+      if (SCHEDULES_PATH.test(req.path)) {
+        if (req.method === "PUT") {
+          crons = (JSON.parse(req.body) as { cron: string }[]).map((s) => s.cron);
+        }
+        return { body: { success: true, result: { schedules: crons.map((cron) => ({ cron })) } } };
+      }
+      return { status: 404, body: { message: `unexpected request: ${req.method} ${req.path}` } };
+    });
+    config = await makeConfigDir("pulse-inbox", profileConfig(server.url));
   });
 
   afterEach(async () => {
@@ -112,240 +73,259 @@ describe("pulse inbox create / update / delete", () => {
     await config.cleanup();
   });
 
-  it("create adds the inbox to the routing config and deploys it", async () => {
-    config = await makeConfigDir("pulse-inbox", profileConfig(server.url, EXISTING_ROUTING));
+  const env = (extra: Record<string, string> = {}): Record<string, string> => ({
+    PULSE_CONFIG_DIR: config.configDir,
+    PULSE_CLOUDFLARE_API: `${server.url}/cf`,
+    CLOUDFLARE_API_TOKEN: API_TOKEN,
+    CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID,
+    ...extra,
+  });
 
-    const result = await runCli(["inbox", "create", "ci-watch", "--subscribe", "github:push.*"], {
-      env: manageEnv(server, config.configDir),
-    });
+  const inbox = (args: string[], extra?: Record<string, string>) =>
+    runCli(["inbox", ...args], { env: env(extra) });
+
+  const writes = (): MockRequest[] =>
+    server.requests.filter((r) => r.method === "PUT" || r.method === "DELETE");
+
+  const cloudflareRequests = (): MockRequest[] =>
+    server.requests.filter((r) => r.path.startsWith("/cf/"));
+
+  it("create writes the definition with expected_revision null, and nothing else", async () => {
+    const result = await inbox(["create", "ci-watch", "--subscribe", "github:push.*"]);
 
     expect(result.code).toBe(0);
-    const routing = (await readRouting(config.configDir)) as {
-      inboxes: Record<string, { subscribe: unknown[] }>;
-    };
-    expect(routing.inboxes["ci-watch"]).toEqual({
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("Created inbox 'ci-watch'");
+    const [put] = writes();
+    expect(put!.method).toBe("PUT");
+    expect(put!.path).toBe("/admin/inboxes/ci-watch");
+    expect(put!.headers.authorization).toBe(`Bearer ${ADMIN_TOKEN}`);
+    expect(put!.url.search).toBe("");
+    expect(JSON.parse(put!.body)).toEqual({
+      expected_revision: null,
+      definition: { subscribe: [{ source: "github", event_types: ["push.*"] }] },
+    });
+    expect(definitions.definitions()["ci-watch"]).toEqual({
       subscribe: [{ source: "github", event_types: ["push.*"] }],
     });
-    // Deploy ran and the uploaded ROUTING_CONFIG contains the new inbox
-    const uploads = scriptUploads(server);
-    expect(uploads).toHaveLength(1);
-    expect(uploads[0]!.body).toContain("ci-watch");
-    expect(uploads[0]!.body).toContain("ROUTING_CONFIG");
+    // No schedule count crossed 0, so no deploy and no Cloudflare call
+    expect(cloudflareRequests()).toEqual([]);
   });
 
   it("create errors without --subscribe", async () => {
-    config = await makeConfigDir("pulse-inbox", profileConfig(server.url, EXISTING_ROUTING));
-
-    const result = await runCli(["inbox", "create", "ci-watch"], {
-      env: manageEnv(server, config.configDir),
-    });
+    const result = await inbox(["create", "ci-watch"]);
 
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain("--subscribe is required");
     expect(server.requests).toHaveLength(0);
   });
 
-  it("create errors for an existing name and suggests update", async () => {
-    config = await makeConfigDir("pulse-inbox", profileConfig(server.url, EXISTING_ROUTING));
+  it("create on an existing name (409) exits 1 and suggests update", async () => {
+    const result = await inbox(["create", "default", "--subscribe", "github:push.*"]);
 
-    const result = await runCli(["inbox", "create", "default", "--subscribe", "github:push.*"], {
-      env: manageEnv(server, config.configDir),
-    });
-
-    expect(result.code).not.toBe(0);
+    expect(result.code).toBe(1);
     expect(result.stderr).toContain("already exists");
     expect(result.stderr).toContain("pulse inbox update");
-    expect(server.requests).toHaveLength(0);
+    expect(definitions.definitions()["default"]).toEqual(DEFAULT_ONLY.default);
   });
 
-  it("create on a profile without routing materializes the implicit default first", async () => {
-    config = await makeConfigDir("pulse-inbox", profileConfig(server.url));
-
-    const result = await runCli(
-      ["inbox", "create", "ci-watch", "--subscribe", "github:push.*", "--no-deploy"],
-      { env: manageEnv(server, config.configDir) },
-    );
-
-    expect(result.code).toBe(0);
-    const routing = (await readRouting(config.configDir)) as {
-      inboxes: Record<string, { subscribe: Array<{ source: string; event_types: string[] }> }>;
-    };
-    // The implicit default-subscribes-everything behavior is written out explicitly
-    // as a subscribe-all rule for every supported source (specs/cli.md 4.2)
-    expect(routing.inboxes["default"]!.subscribe).toEqual(
-      SUPPORTED_SOURCES.map((source) => ({ source, event_types: ["*"] })),
-    );
-    expect(routing.inboxes["ci-watch"]).toBeDefined();
-  });
-
-  it("update replaces the subscribe rules and deploys", async () => {
-    config = await makeConfigDir(
-      "pulse-inbox",
-      profileConfig(server.url, {
-        inboxes: {
-          ...EXISTING_ROUTING.inboxes,
-          "ci-watch": { subscribe: [{ source: "github", event_types: ["push.*"] }] },
+  it("update replaces only the subscribe rules, keeping retention_seconds and schedules", async () => {
+    definitions = mockInboxDefinitions({
+      adminToken: ADMIN_TOKEN,
+      initial: {
+        ...DEFAULT_ONLY,
+        "ci-watch": {
+          subscribe: [{ source: "github", event_types: ["push.*"] }],
+          retention_seconds: 259200,
+          schedules: WEEKLY,
         },
-      }),
-    );
-
-    const result = await runCli(
-      ["inbox", "update", "ci-watch", "--subscribe", "github:workflow_run.*"],
-      { env: manageEnv(server, config.configDir) },
-    );
-
-    expect(result.code).toBe(0);
-    const routing = (await readRouting(config.configDir)) as {
-      inboxes: Record<string, { subscribe: unknown[] }>;
-    };
-    // Replaced, not merged
-    expect(routing.inboxes["ci-watch"]).toEqual({
-      subscribe: [{ source: "github", event_types: ["workflow_run.*"] }],
-    });
-    expect(scriptUploads(server)).toHaveLength(1);
-  });
-
-  it("update keeps the inbox's retention_seconds", async () => {
-    config = await makeConfigDir(
-      "pulse-inbox",
-      profileConfig(server.url, {
-        inboxes: {
-          "ci-watch": {
-            subscribe: [{ source: "github", event_types: ["push.*"] }],
-            retention_seconds: 259200,
-          },
-        },
-      }),
-    );
-
-    const result = await runCli(
-      ["inbox", "update", "ci-watch", "--subscribe", "github:workflow_run.*", "--no-deploy"],
-      { env: manageEnv(server, config.configDir) },
-    );
-
-    expect(result.code).toBe(0);
-    const routing = (await readRouting(config.configDir)) as {
-      inboxes: Record<string, unknown>;
-    };
-    expect(routing.inboxes["ci-watch"]).toEqual({
-      subscribe: [{ source: "github", event_types: ["workflow_run.*"] }],
-      retention_seconds: 259200,
-    });
-  });
-
-  it("update keeps the inbox's schedules", async () => {
-    const schedules = {
-      weekly_report: {
-        cron: "0 0 * * 1",
-        timezone: "UTC",
-        data: { prompt: "Summarize last week's merged PRs" },
       },
-    };
-    config = await makeConfigDir(
-      "pulse-inbox",
-      profileConfig(server.url, {
-        inboxes: {
-          "ci-watch": { subscribe: [{ source: "github", event_types: ["push.*"] }], schedules },
-        },
-      }),
-    );
+    });
 
-    const result = await runCli(
-      ["inbox", "update", "ci-watch", "--subscribe", "github:workflow_run.*", "--no-deploy"],
-      { env: manageEnv(server, config.configDir) },
-    );
+    const result = await inbox(["update", "ci-watch", "--subscribe", "github:workflow_run.*"]);
 
     expect(result.code).toBe(0);
-    const routing = (await readRouting(config.configDir)) as {
-      inboxes: Record<string, unknown>;
-    };
-    expect(routing.inboxes["ci-watch"]).toEqual({
-      subscribe: [{ source: "github", event_types: ["workflow_run.*"] }],
-      schedules,
+    expect(result.stdout).toBe("");
+    const [get] = server.requests;
+    expect(get!.method).toBe("GET");
+    expect(get!.path).toBe("/admin/inboxes/ci-watch");
+    const [put] = writes();
+    expect(JSON.parse(put!.body)).toEqual({
+      expected_revision: 1,
+      definition: {
+        subscribe: [{ source: "github", event_types: ["workflow_run.*"] }],
+        retention_seconds: 259200,
+        schedules: WEEKLY,
+      },
     });
+    expect(cloudflareRequests()).toEqual([]);
   });
 
-  it("update errors for a missing name and suggests create", async () => {
-    config = await makeConfigDir("pulse-inbox", profileConfig(server.url, EXISTING_ROUTING));
+  it("update on a missing name (404) exits 1, suggests create, and writes nothing", async () => {
+    const result = await inbox(["update", "nope", "--subscribe", "github:push.*"]);
 
-    const result = await runCli(["inbox", "update", "nope", "--subscribe", "github:push.*"], {
-      env: manageEnv(server, config.configDir),
-    });
-
-    expect(result.code).not.toBe(0);
+    expect(result.code).toBe(1);
     expect(result.stderr).toContain("does not exist");
     expect(result.stderr).toContain("pulse inbox create");
-    expect(server.requests).toHaveLength(0);
+    expect(writes()).toEqual([]);
   });
 
-  it("delete removes the inbox, deploys, and notes retention for stored events", async () => {
-    config = await makeConfigDir(
-      "pulse-inbox",
-      profileConfig(server.url, {
-        inboxes: {
-          ...EXISTING_ROUTING.inboxes,
-          "ci-watch": { subscribe: [{ source: "github", event_types: ["push.*"] }] },
-        },
-      }),
-    );
+  it("update exits 1 telling the user to re-run when the write loses the compare-and-swap", async () => {
+    override = (req) =>
+      req.method === "PUT"
+        ? { status: 409, body: { code: "conflict", message: "revision mismatch" } }
+        : null;
 
-    const result = await runCli(["inbox", "delete", "ci-watch"], {
-      env: manageEnv(server, config.configDir),
+    const result = await inbox(["update", "default", "--subscribe", "github:push.*"]);
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("changed between reading and writing it");
+    expect(result.stderr).toContain("Re-run");
+  });
+
+  it("delete removes the definition and notes retention for stored events", async () => {
+    definitions = mockInboxDefinitions({
+      adminToken: ADMIN_TOKEN,
+      initial: { ...DEFAULT_ONLY, "ci-watch": { subscribe: [] } },
     });
+
+    const result = await inbox(["delete", "ci-watch"]);
 
     expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
     expect(result.stderr).toContain("retention");
-    const routing = (await readRouting(config.configDir)) as {
-      inboxes: Record<string, unknown>;
-    };
-    expect(routing.inboxes["ci-watch"]).toBeUndefined();
-    expect(routing.inboxes["default"]).toBeDefined();
-    expect(scriptUploads(server)).toHaveLength(1);
+    const [del] = writes();
+    expect(del!.method).toBe("DELETE");
+    expect(del!.path).toBe("/admin/inboxes/ci-watch");
+    expect(Object.keys(definitions.definitions())).toEqual(["default"]);
   });
 
-  it("delete errors for a missing name", async () => {
-    config = await makeConfigDir("pulse-inbox", profileConfig(server.url, EXISTING_ROUTING));
+  it("delete on a missing name (404) exits 1", async () => {
+    const result = await inbox(["delete", "nope"]);
 
-    const result = await runCli(["inbox", "delete", "nope"], {
-      env: manageEnv(server, config.configDir),
-    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("does not exist");
+  });
+
+  it("rejects --no-deploy, which no longer exists, before any request", async () => {
+    const result = await inbox([
+      "create",
+      "ci-watch",
+      "--subscribe",
+      "github:push.*",
+      "--no-deploy",
+    ]);
 
     expect(result.code).not.toBe(0);
-    expect(result.stderr).toContain("does not exist");
     expect(server.requests).toHaveLength(0);
   });
 
-  it("--no-deploy edits the config without calling the Cloudflare API", async () => {
-    config = await makeConfigDir("pulse-inbox", profileConfig(server.url, EXISTING_ROUTING));
-
-    const result = await runCli(
-      ["inbox", "create", "ci-watch", "--subscribe", "github:push.*", "--no-deploy"],
-      { env: manageEnv(server, config.configDir) },
-    );
-
-    expect(result.code).toBe(0);
-    expect(result.stderr).toContain("pulse deploy");
-    const routing = (await readRouting(config.configDir)) as {
-      inboxes: Record<string, unknown>;
-    };
-    expect(routing.inboxes["ci-watch"]).toBeDefined();
-    expect(server.requests).toHaveLength(0);
-  });
-
-  it("errors on an invalid --subscribe value without touching the config", async () => {
-    config = await makeConfigDir("pulse-inbox", profileConfig(server.url, EXISTING_ROUTING));
-
+  it("errors on an invalid --subscribe value without any request", async () => {
     for (const bad of ["no-colon", "github:", ":push.*", "github:Push.*"]) {
-      const result = await runCli(["inbox", "create", "ci-watch", "--subscribe", bad], {
-        env: manageEnv(server, config.configDir),
-      });
+      const result = await inbox(["create", "ci-watch", "--subscribe", bad]);
       expect(result.code, `should fail: ${bad}`).not.toBe(0);
     }
 
-    const routing = (await readRouting(config.configDir)) as {
-      inboxes: Record<string, unknown>;
-    };
-    expect(routing.inboxes["ci-watch"]).toBeUndefined();
     expect(server.requests).toHaveLength(0);
+  });
+
+  it.each([["create"], ["update"], ["delete"]])(
+    "%s exits 1 pointing to pulse setup when the profile has no admin_token",
+    async (subcommand) => {
+      await config.cleanup();
+      const { admin_token: _dropped, ...rest } = profileConfig(server.url);
+      config = await makeConfigDir("pulse-inbox", rest);
+
+      const result = await inbox([subcommand, "ci-watch", "--subscribe", "github:push.*"]);
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("pulse setup");
+      expect(server.requests).toHaveLength(0);
+    },
+  );
+
+  it("exits 1 telling the user to run pulse deploy on a Worker that predates definitions", async () => {
+    override = (req) =>
+      req.path === "/admin/status"
+        ? { body: { deploy_id: "old" } }
+        : req.path.startsWith("/admin/")
+          ? { status: 401, body: { code: "unauthorized", message: "Invalid credential" } }
+          : null;
+
+    const result = await inbox(["create", "ci-watch", "--subscribe", "github:push.*"]);
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("predates inbox definitions");
+    expect(result.stderr).toContain("pulse deploy");
+  });
+
+  describe("Cron Trigger", () => {
+    beforeEach(() => {
+      definitions = mockInboxDefinitions({
+        adminToken: ADMIN_TOKEN,
+        initial: { ...DEFAULT_ONLY, routine: { schedules: WEEKLY } },
+      });
+      crons = ["* * * * *"];
+    });
+
+    it("delete of the inbox with the last schedule removes the trigger", async () => {
+      const result = await inbox(["delete", "routine"]);
+
+      expect(result.code).toBe(0);
+      expect(crons).toEqual([]);
+      expect(result.stderr).toContain("Removed the Cron Trigger");
+      const auth = cloudflareRequests().map((r) => r.headers.authorization);
+      expect(new Set(auth)).toEqual(new Set([`Bearer ${API_TOKEN}`]));
+    });
+
+    it("a write that leaves the count above 0 makes no Cloudflare request, even without credentials", async () => {
+      const result = await inbox(["update", "routine", "--subscribe", "github:push.*"], {
+        CLOUDFLARE_API_TOKEN: "",
+      });
+
+      expect(result.code).toBe(0);
+      expect(cloudflareRequests()).toEqual([]);
+    });
+
+    it("exits 1 with the definition applied when no Cloudflare credential is available", async () => {
+      const result = await inbox(["delete", "routine"], { CLOUDFLARE_API_TOKEN: "" });
+
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("The definition is applied");
+      expect(result.stderr).toContain("pulse deploy");
+      expect(Object.keys(definitions.definitions())).toEqual(["default"]);
+      expect(crons).toEqual(["* * * * *"]);
+    });
+
+    it("uses the saved wrangler login without a prompt and writes nothing to stdout", async () => {
+      const home = await mkdtemp(join(tmpdir(), "pulse-home-"));
+      try {
+        await mkdir(join(home, ".wrangler", "config"), { recursive: true });
+        await writeFile(
+          join(home, ".wrangler", "config", "default.toml"),
+          'oauth_token = "wrangler-token"\nexpiration_time = "2099-01-01T00:00:00.000Z"\n',
+        );
+        await config.cleanup();
+        config = await makeConfigDir("pulse-inbox", {
+          ...profileConfig(server.url),
+          cloudflare_auth: "wrangler",
+        });
+
+        const result = await inbox(["delete", "routine"], {
+          HOME: home,
+          CLOUDFLARE_API_TOKEN: "",
+          CLOUDFLARE_ACCOUNT_ID: "",
+        });
+
+        expect(result.code).toBe(0);
+        expect(result.stdout).toBe("");
+        expect(crons).toEqual([]);
+        const auth = cloudflareRequests().map((r) => r.headers.authorization);
+        expect(new Set(auth)).toEqual(new Set(["Bearer wrangler-token"]));
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    });
   });
 });

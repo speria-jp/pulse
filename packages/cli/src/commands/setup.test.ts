@@ -17,6 +17,7 @@ import {
   type MockServer,
   type TestConfigDir,
 } from "../test/helpers.js";
+import { mockInboxDefinitions, type MockInboxDefinitions } from "../test/mock-inbox-definitions.js";
 
 const ACCOUNT_ID = "test-account-id";
 const API_TOKEN = "test-api-token";
@@ -42,9 +43,10 @@ const CRON_API_ERROR_MESSAGE = "Cron Trigger limit reached (test)";
 
 /**
  * Mock handler covering the Cloudflare API endpoints the CLI calls (under /cf)
- * plus the deployed worker's admin API (/admin/status, /admin/sources/github/status).
- * DEPLOY_ID is captured from the version upload's plain text binding, mirroring
- * what a real Worker would echo back once the new version is running.
+ * plus the deployed worker's admin API (/admin/status, /admin/inboxes,
+ * /admin/sources/github/status). DEPLOY_ID and ADMIN_TOKEN are captured from the
+ * version upload's bindings, mirroring what a real Worker would answer with once the
+ * new version is running; so is the ROUTING_CONFIG the definitions initialize from.
  */
 const cloudflareHandler = (
   options: {
@@ -60,12 +62,24 @@ const cloudflareHandler = (
     secretStatus?: { secret_configured: boolean; secret_decryptable: boolean };
     /** When set, this method of the Cron Triggers endpoint answers 500 */
     failSchedules?: "GET" | "PUT";
+    /** The deployed inbox definitions; by default initialized from the upload */
+    definitions?: MockInboxDefinitions;
+    /** When set, /admin/inboxes answers 500 */
+    failInboxes?: boolean;
+    /** When set, /admin/status keeps echoing an old DEPLOY_ID (propagation never completes) */
+    stale?: boolean;
   } = {},
 ): MockHandler => {
   let statusCalls = 0;
   let deployId: string | null = null;
   let crons: string[] = [];
+  const definitions = options.definitions ?? mockInboxDefinitions({});
   return (req) => {
+    if (options.failInboxes && req.path.startsWith("/admin/inboxes")) {
+      return { status: 500, body: { code: "internal", message: "storage failed (test)" } };
+    }
+    const answered = definitions.handle(req);
+    if (answered !== null) return answered;
     // The Worker's Cron Triggers, replaced by each PUT as the real endpoint does
     if (SCHEDULES_PATH.test(req.path)) {
       if (req.method === options.failSchedules) {
@@ -87,6 +101,7 @@ const cloudflareHandler = (
         };
       }
       deployId = req.body.match(/"name":"DEPLOY_ID","text":"([^"]+)"/)?.[1] ?? deployId;
+      definitions.observeUpload(req.body);
       return { body: { success: true, result: {} } };
     }
     if (
@@ -99,7 +114,9 @@ const cloudflareHandler = (
       return { body: { success: true, result: { subdomain: "test" } } };
     }
     if (req.method === "GET" && req.path === "/admin/status") {
-      return { body: { deploy_id: deployId } };
+      return {
+        body: { deploy_id: options.stale ? "old-deploy" : deployId, inbox_definitions: true },
+      };
     }
     if (req.method === "GET" && req.path === "/admin/sources/github/status") {
       statusCalls += 1;
@@ -132,6 +149,17 @@ const readProfileConfig = async (
 ): Promise<Record<string, string>> => {
   const raw = await readFile(join(configDir, "profiles", name, "config.json"), "utf-8");
   return JSON.parse(raw) as Record<string, string>;
+};
+
+const SCHEDULED_ROUTING = {
+  inboxes: {
+    routine: { schedules: { weekly_report: { cron: "0 0 * * 1", timezone: "UTC" } } },
+  },
+};
+
+// Setup rewrites the profile it loaded, so the omitted `subscribe` comes back as `[]`
+const SCHEDULED_ROUTING_SAVED = {
+  inboxes: { routine: { subscribe: [], ...SCHEDULED_ROUTING.inboxes.routine } },
 };
 
 /** Full env for a non-interactive setup run (env-var Cloudflare auth, no browser) */
@@ -295,14 +323,11 @@ describe("pulse setup", () => {
     expect(saved["encryption_key"]).toBe(savedSecrets.encryption_key);
   });
 
-  it("registers the Cron Trigger when the profile declares a schedule", async () => {
+  it("registers the Cron Trigger when the deployed definitions declare a schedule", async () => {
+    // A profile not yet migrated: its routing initializes the definitions
     config = await makeConfigDir("pulse-existing", {
       ...existingProfileConfig(server.url),
-      routing: {
-        inboxes: {
-          routine: { schedules: { weekly_report: { cron: "0 0 * * 1", timezone: "UTC" } } },
-        },
-      },
+      routing: SCHEDULED_ROUTING,
     });
 
     const result = await runCli(["setup", "--name", "pulse-existing"], {
@@ -315,6 +340,115 @@ describe("pulse setup", () => {
     expect(result.stderr).toContain("up to 15 minutes");
   });
 
+  describe("inbox definitions", () => {
+    it("injects the profile's routing, reads the definitions back, then removes routing", async () => {
+      config = await makeConfigDir("pulse-existing", {
+        ...existingProfileConfig(server.url),
+        routing: SCHEDULED_ROUTING,
+      });
+
+      const result = await runCli(["setup", "--name", "pulse-existing"], {
+        env: setupEnv(server, config.configDir),
+      });
+
+      expect(result.code).toBe(0);
+      expect(scriptUploads(server)[0]!.body).toContain('"name":"ROUTING_CONFIG"');
+      const paths = server.requests.map((r) => r.path);
+      const read = paths.indexOf("/admin/inboxes");
+      // After propagation is confirmed, before the Cron Trigger and the github status
+      expect(read).toBeGreaterThan(paths.lastIndexOf("/admin/status"));
+      expect(read).toBeLessThan(paths.findIndex((p) => SCHEDULES_PATH.test(p)));
+      expect(read).toBeLessThan(paths.indexOf("/admin/sources/github/status"));
+      const inboxesReq = server.requests[read]!;
+      expect(inboxesReq.headers.authorization).toBe(`Bearer ${savedSecrets.admin_token}`);
+      expect(inboxesReq.url.search).toBe("");
+      const saved = await readProfileConfig(config.configDir, "pulse-existing");
+      expect(saved).not.toHaveProperty("routing");
+      expect(saved["admin_token"]).toBe(savedSecrets.admin_token);
+      expect(result.stderr).toContain("pulse inbox show");
+      expect(result.stderr).not.toContain("differs");
+    });
+
+    it("injects no ROUTING_CONFIG for a profile without routing, and reads with a generated token", async () => {
+      config = await makeEmptyConfigDir();
+
+      const result = await runCli(["setup", "--name", "pulse-first"], {
+        env: setupEnv(server, config.configDir),
+      });
+
+      expect(result.code).toBe(0);
+      expect(scriptUploads(server)[0]!.body).not.toContain("ROUTING_CONFIG");
+      const saved = await readProfileConfig(config.configDir, "pulse-first");
+      const read = server.requests.find((r) => r.path === "/admin/inboxes")!;
+      expect(read.headers.authorization).toBe(`Bearer ${saved["admin_token"]}`);
+      expect(result.stderr).not.toContain("Removed `routing`");
+    });
+
+    it("warns with the diff when the profile's routing differs from the deployed definitions", async () => {
+      server.setHandler(
+        cloudflareHandler({
+          definitions: mockInboxDefinitions({
+            initial: { default: { subscribe: [{ source: "github", event_types: ["*"] }] } },
+          }),
+        }),
+      );
+      config = await makeConfigDir("pulse-existing", {
+        ...existingProfileConfig(server.url),
+        routing: SCHEDULED_ROUTING,
+      });
+
+      const result = await runCli(["setup", "--name", "pulse-existing"], {
+        env: setupEnv(server, config.configDir),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.stderr).toContain("deployed definitions are the ones in effect");
+      expect(result.stderr).toContain("--- /dev/null");
+      expect(result.stderr).toContain("+++ profile/routine");
+      expect(await readProfileConfig(config.configDir, "pulse-existing")).not.toHaveProperty(
+        "routing",
+      );
+    });
+
+    it("exits 1 keeping routing, with the secrets saved, when the definitions cannot be read", async () => {
+      server.setHandler(cloudflareHandler({ failInboxes: true }));
+      config = await makeConfigDir("pulse-existing", {
+        ...existingProfileConfig(server.url),
+        routing: SCHEDULED_ROUTING,
+      });
+
+      const result = await runCli(["setup", "--name", "pulse-existing"], {
+        env: setupEnv(server, config.configDir),
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("The profile was not changed");
+      expect(result.stderr).toContain("Re-run `pulse setup`");
+      const saved = await readProfileConfig(config.configDir, "pulse-existing");
+      expect(saved["routing"]).toEqual(SCHEDULED_ROUTING_SAVED);
+      expect(saved["admin_token"]).toBe(savedSecrets.admin_token);
+      expect(server.requests.some((r) => SCHEDULES_PATH.test(r.path))).toBe(false);
+    });
+
+    it("exits 1 on a propagation timeout, keeping routing and not reading definitions", async () => {
+      server.setHandler(cloudflareHandler({ stale: true }));
+      config = await makeConfigDir("pulse-existing", {
+        ...existingProfileConfig(server.url),
+        routing: SCHEDULED_ROUTING,
+      });
+
+      const result = await runCli(["setup", "--name", "pulse-existing"], {
+        env: setupEnv(server, config.configDir),
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("Re-run `pulse setup`");
+      expect(server.requests.some((r) => r.path === "/admin/inboxes")).toBe(false);
+      const saved = await readProfileConfig(config.configDir, "pulse-existing");
+      expect(saved["routing"]).toEqual(SCHEDULED_ROUTING_SAVED);
+    });
+  });
+
   it.each([["GET" as const], ["PUT" as const]])(
     "saves the profile with the deployed secrets before a failing Cron Trigger %s exits non-zero",
     async (failSchedules) => {
@@ -323,11 +457,7 @@ describe("pulse setup", () => {
       const { admin_token: _dropped, ...withoutAdminToken } = existingProfileConfig(server.url);
       config = await makeConfigDir("pulse-existing", {
         ...withoutAdminToken,
-        routing: {
-          inboxes: {
-            routine: { schedules: { weekly_report: { cron: "0 0 * * 1", timezone: "UTC" } } },
-          },
-        },
+        routing: SCHEDULED_ROUTING,
       });
 
       const result = await runCli(["setup", "--name", "pulse-existing"], {
@@ -343,6 +473,8 @@ describe("pulse setup", () => {
       expect(saved["admin_token"]).toMatch(/^[0-9a-f]{64}$/);
       expect(upload.body).toContain(saved["admin_token"]);
       expect(saved["credential"]).toBe(savedSecrets.credential);
+      // The definitions were read back first, so the profile is already migrated
+      expect(saved).not.toHaveProperty("routing");
     },
   );
 

@@ -41,31 +41,20 @@ delivered events.
   "admin_token": "...",                 // admin token (long-lived credential for the admin API)
   "cloudflare_account_id": "...",       // target Cloudflare account for deployment
   "cloudflare_auth": "wrangler",        // auth method: "wrangler" | "env"
-  "github_owner": "octocat",            // GitHub login expected to own the App (§2.3, security.md §5.1)
-  "routing": {                          // routing configuration (optional. architecture.md §3.1)
-    "inboxes": {
-      "default": { "subscribe": [{ "source": "github", "event_types": ["*"] }] },
-      "ci-watch": { "subscribe": [{ "source": "github", "event_types": ["push.*"] }], "retention_seconds": 259200 },
-      "routine": { "schedules": { "weekly_report": { "cron": "0 0 * * 1", "timezone": "UTC" } } }
-    }
-  }
+  "github_owner": "octocat"             // GitHub login expected to own the App (§2.3, security.md §5.1)
 }
 ```
 
-`routing` is the normative source for the routing configuration; `pulse setup` /
-`pulse deploy` inject it into the Worker as a plain text binding. If omitted, the default is
-"the `default` inbox subscribes to all events". Configuration changes take effect via
-`pulse deploy`.
+The profile holds no inbox definitions: they live in the deployed Worker (`architecture.md` §3.1)
+and are read and written through the admin API (§4).
 
-An inbox may omit `subscribe`; commands that rewrite the profile (`pulse inbox create` /
-`update` / `delete`) write it back as `"subscribe": []`, which means the same.
-
-Schedules (`architecture.md` §3.2) are declared here, on the inbox that receives them, and applied
-with `pulse deploy`. `cron` is evaluated in UTC and `timezone` must be `"UTC"`: the example fires
-on Monday at 00:00 UTC, which is 09:00 in Asia/Tokyo; `pulse schedule list` (§4.4) shows each
-schedule's next times in UTC and in local time. A schedule's `data` travels in the same plain
-text binding as the rest of `routing` and is readable in the Cloudflare dashboard: never put a
-secret in it (`security.md` §2.1).
+**Migrating a profile with `routing`.** A profile written by an earlier CLI may still have a
+`routing` key, the instance's whole routing configuration (`{ "inboxes": { … } }`), which that CLI
+injected on every deploy. It is read only to migrate the instance: the next `pulse deploy` or
+`pulse setup` injects it once more, so that a Worker whose definitions are not yet initialized
+initializes them from it, reads the deployed definitions back, and then removes `routing` from the
+profile (§2.2). No other command reads it, and once an instance has initialized, editing it changes
+nothing. A profile that does not load because its `routing` is malformed is still an error.
 
 `endpoint` must be an `https:` URL, or an `http:` URL whose host is loopback
 (`localhost`, `127.0.0.1`, `[::1]`). Every request to it carries the consumer credential or the
@@ -97,6 +86,13 @@ candidate list used to end in `npx --yes wrangler`, which downloads whatever ver
 currently published, unpinned and unverified, into a process that is at that moment holding
 Cloudflare credentials — a large blast radius bought for one saved keystroke, since the refresh
 already fails over to "run `wrangler login` and retry, or choose another auth method".
+
+Commands that write inbox definitions (`pulse inbox create` / `update` / `delete`, §4.2) need
+Cloudflare only to converge the Cron Trigger, and they never prompt for it, on a TTY or not: they
+use the saved method (wrangler's login state, refreshed as above, or the environment), then
+`CLOUDFLARE_API_TOKEN` with `CLOUDFLARE_ACCOUNT_ID` or the saved `cloudflare_account_id`. Their
+diagnostics go to stderr only. When neither yields a credential, the Cron Trigger is not converged
+and the command fails as §4.2 describes.
 
 ### Profile selection
 
@@ -188,24 +184,28 @@ Execution steps (inspects the state and runs only what's needed):
    recovery path (`pulse connect github --recreate` for GitHub, re-entering the secret for a
    manually configured source), and `--force-new-encryption-key` covers a deliberate reset
 2. Deploy the prebuilt Worker bundle bundled with the CLI via the Cloudflare API. Secrets
-   are included in the version upload as `secret_text` bindings; the routing configuration
-   and a `DEPLOY_ID` unique to this deploy are included as plain text bindings
-3. Write config.json (0600). On the first setup, also set `current`. Then converge the Worker's
-   Cron Triggers as `pulse deploy` does (§2.2). This comes after the write on purpose: the
-   Worker already runs with the secrets this setup generated, so the profile must hold them
-   before a failure here (for example the account's Cron Trigger limit) can stop setup. A failure
-   exits non-zero with the same message and hint as in `pulse deploy`
+   are included in the version upload as `secret_text` bindings, and a `DEPLOY_ID` unique to this
+   deploy as a plain text binding; a profile that still has `routing` injects it as
+   `ROUTING_CONFIG`, as in `pulse deploy` (§2.2 step 2)
+3. Write config.json (0600), keeping `routing` for now. On the first setup, also set `current`.
+   This comes before anything else that can fail on purpose: the Worker already runs with the
+   secrets this setup generated, so the profile must hold them before a later step can stop setup
 4. Confirm **propagation of the new version** by waiting until `GET /admin/status` returns
    the `DEPLOY_ID` just injected (a mere liveness check would pass even while the old
-   version is still being served, leading to a 403 in the browser). Then read
-   `GET /admin/sources/github/status`.
+   version is still being served, leading to a 403 in the browser). A timeout exits 1 telling the
+   user to re-run `pulse setup`
+5. Read the deployed inbox definitions back, migrate a profile that still has `routing`, and
+   converge the Worker's Cron Triggers, as `pulse deploy` does (§2.2 steps 4–6), with the same
+   messages, `pulse setup` named where deploy names itself. A failure exits non-zero; a failure to
+   read the definitions leaves `routing` in the profile
+6. Read `GET /admin/sources/github/status`.
 
    `secret_decryptable: false` there means the deployed key cannot read what is stored, so setup
    **reports the failure and exits non-zero** instead of claiming success. It is the only step
    that can tell the user, and the alternative is that they find out from webhooks that stopped
    arriving. Otherwise, **if the App is already created, print "already configured" and exit
    here**
-5. If not yet created, tell the user "next, run `pulse connect github`" and **exit
+7. If not yet created, tell the user "next, run `pulse connect github`" and **exit
    successfully**. No browser is opened (the GitHub integration is only launched via an
    explicit `pulse connect`)
 
@@ -223,21 +223,38 @@ pulse deploy
 
 1. Read worker_name / secrets / account info from the profile's config.json (if missing,
    tell the user to run `pulse setup` and exit with an error)
-2. Deploy the bundled build with the same secret bindings, the latest routing configuration,
-   and a new `DEPLOY_ID`
-3. Converge the Worker's Cron Triggers (below)
-4. Wait until `GET /admin/status` returns this deploy's `DEPLOY_ID` to confirm propagation,
-   then exit
+2. Deploy the bundled build with the same secret bindings and a new `DEPLOY_ID`. Only while the
+   profile still has `routing` (§1.1) is it injected as the `ROUTING_CONFIG` plain text binding,
+   which the Worker initializes its inbox definitions from if they are not initialized yet
+   (`architecture.md` §3.1); a migrated profile deploys no routing
+3. Wait until `GET /admin/status` returns this deploy's `DEPLOY_ID` to confirm propagation. A
+   timeout exits 1 and tells the user to re-run `pulse deploy`: the steps below need the new
+   version to answer
+4. Read `GET /admin/inboxes`. `GET /admin/status` does not read the definitions, and this read is
+   what initializes them if nothing has yet. A failure (including a 401) exits 1 and leaves the
+   profile as it was
+5. If the profile has `routing`, compare it with the definitions just read, inbox by inbox
+   (§4, "Displaying a definition"), and when they differ write the diff to stderr with a warning
+   that the deployed definitions are the ones in effect and the profile's `routing` is not used —
+   for example after another machine migrated the instance and definitions were changed there.
+   Then remove `routing` from the profile (the same atomic write as §1.1) and say that the
+   definitions live in the Worker (`pulse inbox show`). This happens only after step 4 succeeded:
+   that read is what shows the Worker holds the definitions. Removing `routing` before it would let
+   the next deploy inject no binding over a Worker that never initialized, which would then start
+   from the implicit default and lose the routing
+6. Converge the Worker's Cron Triggers from the definitions read in step 4 (below), then exit
 
-**Cron Trigger.** While any inbox declares a schedule, the Worker carries exactly one Cron Trigger,
-`* * * * *`; otherwise it carries none (`architecture.md` §3.2). Cron Triggers are not part of the
-script upload, so deploy sets them through Cloudflare's Cron Triggers API after the upload succeeds.
-It reads the current set first and writes only when it differs. The write replaces the Worker's
-whole set, so a Cron Trigger added to this Worker by hand is removed. A newly registered trigger may
-take up to 15 minutes to start firing, and deploy says so; it also says when it removes the trigger.
-A failure here exits non-zero with Cloudflare's error message; the code is already deployed, and
-re-running the deploy converges. The trigger counts against the Cloudflare account's Cron Trigger
-limit.
+**Cron Trigger.** While the deployed definitions declare any schedule, the Worker carries exactly
+one Cron Trigger, `* * * * *`; otherwise it carries none (`architecture.md` §3.2). Cron Triggers are
+not part of the script upload, so deploy sets them through Cloudflare's Cron Triggers API, counting
+the schedules in the definitions it read back. It reads the current set first and writes only when
+it differs. The write replaces the Worker's whole set, so a Cron Trigger added to this Worker by
+hand is removed. A newly registered trigger may take up to 15 minutes to start firing, and deploy
+says so; it also says when it removes the trigger. A failure here exits non-zero with Cloudflare's
+error message; the code is already deployed and the profile already migrated, and re-running the
+deploy converges. The trigger counts against the Cloudflare account's Cron Trigger limit. A command
+that writes a definition converges the trigger too, when it changes whether the instance has any
+schedule (§4.2).
 
 ### 2.3 pulse connect (connecting to a source)
 
@@ -376,6 +393,54 @@ accepts responsibility for the event.
 
 ## 4. Inbox operations
 
+Inbox definitions live in the deployed Worker (`architecture.md` §3.1). The commands in this
+section that read or write them — `pulse inbox list`, `create`, `update` and `delete`, and
+`pulse schedule list` and `trigger` — call the admin API (`api.md` §4) with
+`Authorization: Bearer <admin_token>`:
+
+- A profile without `admin_token` exits 1 and tells the user to run `pulse setup`, before any
+  request
+- A Worker deployed before the inbox definition endpoints answers them with 401, as it answers an
+  invalid admin token (`api.md` §4). Only when one of them answers 401 does the CLI read
+  `GET /admin/status`: a 401 there, or a response with `inbox_definitions: true`, means the
+  profile's admin token is not the deployed one; a response without `inbox_definitions` means the
+  Worker is outdated, and the command tells the user to run `pulse deploy` with this version of
+  the CLI first. A request that succeeds costs no extra request
+- A message from the Worker (a 400 names the field and the constraint) is printed as it is; the
+  CLI branches only on the HTTP status
+- The CLI ignores fields it does not know at the top level of a response, so a Worker that adds one
+  does not break an older CLI. Inside a definition it does not: `update` writes back what it read,
+  and must not drop a field it cannot represent, so such a response is an error that names both
+  remedies (update the CLI, or `pulse deploy` when the Worker is the older one)
+
+**Displaying a definition.** Wherever the CLI shows an inbox definition, or compares two, it
+writes it in one normalized JSON form, the form of a definition file: the keys in the order
+`inbox`, `subscribe`, `retention_seconds`, `schedules` (and `cron`, `timezone`, `data` inside a
+schedule), a key the definition omits left out; schedule names, and the keys of every object
+inside `data`, in ascending order; arrays in their order; a two-space indent and a final newline.
+Sorting keeps a difference in key order alone, which the definitions' equality ignores
+(`api.md` §4), from showing up as a changed line.
+
+```json
+{
+  "inbox": "ci-watch",
+  "subscribe": [
+    {
+      "source": "github",
+      "event_types": [
+        "push.*"
+      ]
+    }
+  ],
+  "retention_seconds": 259200
+}
+```
+
+A comparison is a unified diff of two such displays, line by line, with three lines of context.
+Several inboxes are compared one at a time in ascending name order, an inbox whose definitions are
+equal is left out, and an inbox present on one side only is shown whole as added or removed,
+against `/dev/null`.
+
 ### 4.1 Reference
 
 ```console
@@ -383,19 +448,22 @@ pulse inbox list
 pulse inbox peek --max 10
 ```
 
-- `list`: for **every inbox** declared in the routing configuration, shows the subscribe
-  rules, the effective `retention_seconds`, the names of its schedules (`schedules`, an empty
-  array when it has none; `pulse schedule list` shows their times, §4.4) and counts (pending /
-  leased / dead letter) as one line of JSONL per inbox. If routing is not configured, shows only
-  the selected inbox (default `default`).
+- `list`: for **every inbox** in the deployed inbox definitions (`GET /admin/inboxes`), in
+  ascending name order, shows the subscribe rules, the effective `retention_seconds`, the names of
+  its schedules (`schedules`, in ascending order, an empty array when it has none;
+  `pulse schedule list` shows their times, §4.4) and counts (pending / leased / dead letter,
+  counted through the consumer API's peek) as one line of JSONL per inbox:
+
+  ```json
+  {"inbox":"ci-watch","counts":{"pending":2,"leased":1,"dead_lettered":0,"completed":0},"total":3,"subscribe":[{"source":"github","event_types":["push.*"]}],"retention_seconds":259200,"schedules":[]}
+  ```
 - `peek`: looks at events without leasing them.
 
 ### 4.2 Management (create / update / delete)
 
-An inbox's substance is a declaration in the routing configuration
-(`docs/specs/architecture.md` §3.1); the management commands are helpers that **edit
-`routing` in the profile config and apply it via `pulse deploy`** (with `--no-deploy`, the
-edit is applied only locally, and `pulse deploy` can be run later to batch changes).
+An inbox's substance is its definition in the deployed Worker (`docs/specs/architecture.md`
+§3.1); the management commands are helpers that **write one inbox's definition through the admin
+API** (`api.md` §4), touching no other inbox. Nothing is edited locally and nothing is deployed.
 
 ```console
 pulse inbox create ci-watch --subscribe github:push.*
@@ -405,20 +473,33 @@ pulse inbox delete ci-watch
 
 - `--subscribe <source>:<pattern>` can be repeated. The pattern follows the routing
   configuration's pattern syntax (exact match / prefix wildcard / `*`)
+- The rules are checked locally before any request, so a malformed `--subscribe` exits 1 without
+  one
 - `create` requires `--subscribe` (an implicitly all-subscribing inbox is prone to
-  accidental fan-out duplication). `create` on an existing name is an error (tells the user
-  to use `update`)
-- `update` **replaces** the subscribe rules and keeps the inbox's other settings
-  (`retention_seconds`, `schedules`). An error on a nonexistent name (tells the user to use `create`)
-- Inbox settings other than subscribe rules are edited in the profile config directly and
-  applied with `pulse deploy`
-- `delete` only removes the inbox from the routing; it does not delete events already stored
-  server-side. Tells the user that inflow stops and remaining events will naturally expire
-  via retention (there is no immediate server-side purge)
-- The first time a management command is used on a profile with no routing configured
-  (implicit default-subscribes-all), the previously implicit default is written into the
-  config as an explicit rule (subscribing to `*` on all sources) before the change is
-  applied (this prevents the default inbox from suddenly receiving nothing)
+  accidental fan-out duplication). It writes `{ "subscribe": [...] }` with `PUT` and
+  `expected_revision: null`, so an existing name is refused with 409; that exits 1 telling the
+  user to use `update`
+- `update` reads the inbox's definition and revision (`GET /admin/inboxes/{inbox}`), **replaces**
+  the subscribe rules, keeps the inbox's other settings (`retention_seconds`, `schedules`), and
+  writes the result back naming the revision it read. A nonexistent name (404) exits 1 telling the
+  user to use `create`; a 409 means another write landed between the read and this one, and exits
+  1 telling the user to re-run. A definition already equal to the result is not written
+- Settings other than the subscribe rules are written with a definition file (`pulse inbox apply`)
+- `delete` deletes the definition (`DELETE /admin/inboxes/{inbox}`; a nonexistent name exits 1).
+  It does not delete events already stored server-side. Tells the user that inflow stops and
+  remaining events will naturally expire via retention, under the default now that the inbox is
+  undeclared (there is no immediate server-side purge)
+- On success each command writes a line to stderr and nothing to stdout
+
+**Cron Trigger.** Each write answers with the instance's schedule count before and after it. When
+exactly one of the two is 0 — the instance gained its first schedule or lost its last — the command
+converges the Worker's Cron Trigger as `pulse deploy` does (§2.2), with the Cloudflare credential
+§1.1 describes and no prompt, and prints the same notes (a new trigger may take up to 15 minutes to
+start firing). A write that leaves the count on the same side of 0 makes no Cloudflare request and
+needs no credential. When no credential is available, or Cloudflare fails, the definition stays
+written, and the command exits 1 saying so and telling the user to run `pulse deploy`, which
+converges the trigger: a schedule added without its trigger would silently never fire, so this is
+an error rather than a warning, in the direction that removes the trigger too.
 
 ### 4.3 Selecting an inbox (--inbox)
 
@@ -426,17 +507,16 @@ Every command that uses the consumer API can select its target inbox via the `--
 <name>` global option (defaults to the config's `inbox`, itself defaulting to `default`). It
 is passed to the API as the `inbox` query parameter.
 
-A name the deployed routing configuration does not declare is rejected with 404 (`api.md` §3),
-which surfaces as a command error rather than an empty result. The registry lives in the
-deployment, not the local profile, so a name added with `pulse inbox create --no-deploy` — or a
-profile copied to a machine whose instance is behind — is rejected until `pulse deploy` runs.
-That is the intended reading: without the check the name would silently address an inbox that
-nothing writes to.
+A name the deployed inbox definitions do not declare is rejected with 404 (`api.md` §3), which
+surfaces as a command error rather than an empty result. The registry is the deployed
+definitions, not anything in the local profile. That is the intended reading: without the check the
+name would silently address an inbox that nothing writes to.
 
 ### 4.4 Schedules (pulse schedule)
 
-Schedules are declared on inboxes in the profile config (§1.1, `architecture.md` §3.2) and applied
-with `pulse deploy`; no command edits them.
+Schedules are declared under `schedules` in an inbox's definition (`architecture.md` §3.2), which
+lives in the deployed Worker; they are written with the rest of the definition by
+`pulse inbox apply`, and `pulse inbox update` keeps them. `pulse schedule` reads and fires them.
 
 ```console
 pulse schedule list
@@ -447,16 +527,14 @@ The global `--inbox` option (§4.3) does not apply to `pulse schedule`.
 
 `pulse schedule --help` (or `-h` anywhere after `schedule`) prints the usage to stderr and exits 0;
 a missing or unknown subcommand prints it and exits 1. The usage says that a schedule's `data` is
-stored in a plain text Worker binding, readable in the Cloudflare dashboard, and must never hold a
-secret (`security.md` §2.1).
+stored in plain text with the definition, is returned by the admin API, and belongs in a definition
+file meant to be committed, so it must never hold a secret (`security.md` §2.1).
 
 #### pulse schedule list
 
-Lists the schedules in the **local profile config**, not the deployed one, and makes no request: a
-schedule added to config.json is listed before `pulse deploy` applies it, and one removed from it
-is no longer listed although the deployed Worker fires it until the next deploy. One line of JSONL
-per schedule, inboxes and schedules in the config's key order (JavaScript object order, so
-integer-like names come first, ascending):
+Lists the schedules the **deployed** inbox definitions declare, read with `GET /admin/inboxes`
+(§4): what the Worker fires, not anything in the local profile. One line of JSONL per schedule,
+inboxes in ascending name order and each inbox's schedules in ascending name order:
 
 ```json
 {"inbox":"routine","schedule":"weekly_report","cron":"0 0 * * 1","timezone":"UTC","local_time_zone":"Asia/Tokyo","next_runs":[{"utc":"2026-12-28T00:00:00Z","local":"2026-12-28T09:00:00+09:00","local_weekday":"Mon"},{"utc":"2027-01-04T00:00:00Z","local":"2027-01-04T09:00:00+09:00","local_weekday":"Mon"},{"utc":"2027-01-11T00:00:00Z","local":"2027-01-11T09:00:00+09:00","local_weekday":"Mon"}]}
@@ -473,9 +551,9 @@ integer-like names come first, ascending):
 - `local_time_zone` names that zone: the one Node resolves for the process (`TZ`, else the
   operating system's setting), or `Etc/Unknown` when it resolves none, as for an unknown `TZ`;
   local times are then shown in UTC
-- `data` is not shown; it is in config.json
-- With no schedule declared (no `routing`, or no inbox with `schedules`), nothing is written to
-  stdout, a note goes to stderr, and the exit code is 0
+- `data` is not shown; `pulse inbox show <inbox>` shows the whole definition
+- With no schedule declared in any deployed inbox, nothing is written to stdout, a note goes to
+  stderr, and the exit code is 0
 - `PULSE_SCHEDULE_NOW` replaces the current time, for the test suite. It must be an ISO 8601 time
   with `Z` or an explicit offset (`2026-12-21T00:00:00Z`); any other value is an error, including
   one without an offset, which would otherwise be read in the local zone and move with `TZ`
@@ -484,21 +562,23 @@ integer-like names come first, ascending):
 
 Fires a schedule now, so a consumer can be tested without waiting for the next scheduled time. It
 calls `POST /admin/inboxes/{inbox}/schedules/{name}/trigger` (`api.md` §4) with
-`Authorization: Bearer <admin_token>`, so it fires what the **deployed** configuration declares,
-unlike `list`. The event is marked `trigger: "manual"` and does not affect the cron firings
+`Authorization: Bearer <admin_token>`, so it fires what the deployed definitions declare. The
+event is marked `trigger: "manual"` and does not affect the cron firings
 (`architecture.md` §3.2).
 
 - Both arguments are required and are checked before any request: the inbox name against the
   routing configuration's inbox name rule, the schedule name against `[a-z0-9_]{1,64}`. A missing,
   extra or malformed argument, or an unknown option, exits 1
-- A profile without `admin_token` exits 1 and tells the user to run `pulse setup`
+- A profile without `admin_token` exits 1 and tells the user to run `pulse setup` (§4)
 - On success, writes the response (`inbox`, `schedule`, `event_id`, `scheduled_at`; `api.md` §4)
   as one line of JSON to stdout. The event can be inspected with
   `pulse event show <event_id> --inbox <inbox>`
-- 404 means the deployed configuration does not declare that schedule on that inbox. It exits 1
-  saying so; when the local profile config does declare it, the message tells the user to run
-  `pulse deploy`, and otherwise that the local config does not declare it either. A Worker
-  deployed before this endpoint existed also answers 404, and `pulse deploy` fixes that too
+- 404 means the deployed definitions do not declare that schedule on that inbox. It exits 1 saying
+  so, and that `pulse inbox show <inbox>` shows the deployed definition
+- A Worker deployed before the inbox definitions answers this endpoint with 401, not 404: the
+  admin router does not match the path, which falls through to the consumer API. The 401 is
+  checked against `GET /admin/status` as for every command in §4, so an outdated Worker is
+  reported with `pulse deploy` as the fix and an invalid admin token as such
 - Any other failure (401, 5xx, a response that does not match the API's shape, a network failure)
   exits 1 with the status where there is one. A response body quoted in the message is cut to its
   first 200 characters, as a 5xx from the Cloudflare edge is a full HTML page

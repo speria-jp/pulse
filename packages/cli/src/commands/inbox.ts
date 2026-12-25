@@ -2,22 +2,23 @@
  * pulse inbox — inbox views (list / peek) and management (create / update / delete).
  * See docs/specs/cli.md §4.
  *
- * An inbox exists by being declared in the routing config (architecture.md §3.1).
- * Management commands edit the profile config's `routing` and run `pulse deploy`
- * to apply it (`--no-deploy` to edit only).
+ * An inbox exists by having a definition in the deployed Worker (architecture.md §3.1).
+ * The management commands write one inbox's definition through the admin API, and
+ * converge the Cron Trigger when the instance's schedule count crosses 0 (cli.md §4.2).
  */
 import { parseArgs } from "node:util";
 import {
+  DEFAULTS,
   INBOX_NAME_PATTERN,
-  inboxRetentionSeconds,
-  RoutingConfigSchema,
-  type RoutingConfig,
+  InboxConfigSchema,
+  type InboxConfig,
   type SubscribeRule,
 } from "@pulse/shared";
+import { adminClientFor, type AdminClient } from "../admin-api.js";
 import type { ApiClient } from "../api-client.js";
-import { loadConfig, saveConfig, resolveProfile, type Config } from "../config.js";
-import { SUPPORTED_SOURCES } from "../sources.js";
-import { deployCommand } from "./deploy.js";
+import { cronTriggerNote } from "../cloudflare.js";
+import type { Config } from "../config.js";
+import { convergeCronTriggerAfterWrite, type ScheduleCounts } from "../cron-trigger.js";
 
 // INBOX_NAME_PATTERN comes from @pulse/shared, the same definition the routing
 // schema and the worker's consumer API use.
@@ -36,15 +37,20 @@ export const inboxCommand = async (
     case "peek":
       return inboxPeek(api, rest);
     case "create":
-      return inboxCreate(rest);
+      return inboxCreate(config, rest);
     case "update":
-      return inboxUpdate(rest);
+      return inboxUpdate(config, rest);
     case "delete":
-      return inboxDelete(rest);
+      return inboxDelete(config, rest);
     default:
       process.stderr.write("usage: pulse inbox <list|peek|create|update|delete> [options]\n");
       process.exit(1);
   }
+};
+
+const fail = (message: string): never => {
+  process.stderr.write(`error: ${message}\n`);
+  process.exit(1);
 };
 
 // --- Views ---
@@ -66,23 +72,26 @@ const countsFor = async (
   return { counts, total: events.length };
 };
 
+// Definitions come from the Worker, counts from the consumer API (cli.md §4.1)
 const inboxList = async (api: ApiClient, config: Config): Promise<void> => {
-  // All inboxes declared in the routing config; fall back to the selected inbox
-  const names = config.routing ? Object.keys(config.routing.inboxes) : [config.inbox];
+  const client = adminClientFor(config);
+  if (client.isErr()) return fail(client.error.message);
+  const listed = await client.value.listInboxDefinitions();
+  if (listed.isErr()) return fail(listed.error.message);
 
-  for (const name of names) {
+  const { inboxes } = listed.value;
+  for (const name of Object.keys(inboxes).toSorted()) {
+    const { definition } = inboxes[name]!;
     const { counts, total } = await countsFor(api, name);
-    const subscribe = config.routing?.inboxes[name]?.subscribe;
-    // Names only: `pulse schedule list` shows the times (cli.md §4.4)
-    const schedules = Object.keys(config.routing?.inboxes[name]?.schedules ?? {});
     process.stdout.write(
       JSON.stringify({
         inbox: name,
         counts,
         total,
-        ...(subscribe !== undefined ? { subscribe } : {}),
-        retention_seconds: inboxRetentionSeconds(config.routing, name),
-        schedules,
+        subscribe: definition.subscribe,
+        retention_seconds: definition.retention_seconds ?? DEFAULTS.retention_seconds,
+        // Names only: `pulse schedule list` shows the times (cli.md §4.4)
+        schedules: Object.keys(definition.schedules ?? {}).toSorted(),
       }) + "\n",
     );
   }
@@ -113,14 +122,13 @@ const inboxPeek = async (api: ApiClient, args: string[]): Promise<void> => {
 
 // --- Management (create / update / delete) ---
 
-type ManageArgs = { name: string; subscribe: string[]; noDeploy: boolean };
+type ManageArgs = { name: string; subscribe: string[] };
 
 const parseManageArgs = (args: string[], subcommand: string): ManageArgs => {
   const { values, positionals } = parseArgs({
     args,
     options: {
       subscribe: { type: "string", multiple: true },
-      "no-deploy": { type: "boolean", default: false },
     },
     allowPositionals: true,
   });
@@ -137,7 +145,7 @@ const parseManageArgs = (args: string[], subcommand: string): ManageArgs => {
     process.exit(1);
   }
 
-  return { name, subscribe: values.subscribe ?? [], noDeploy: values["no-deploy"] ?? false };
+  return { name, subscribe: values.subscribe ?? [] };
 };
 
 /** Parses repeated `--subscribe <source>:<pattern>` flags into subscribe rules */
@@ -160,123 +168,108 @@ const parseSubscribeFlags = (raw: string[]): SubscribeRule[] => {
   return [...bySource.entries()].map(([source, event_types]) => ({ source, event_types }));
 };
 
-/**
- * Materializes the routing config. A profile without one runs on the implicit
- * default (the "default" inbox subscribes to everything), so the first
- * management operation writes that behavior out explicitly — otherwise the
- * default inbox would silently stop receiving events (cli.md §4.2).
- */
-const materializeRouting = (config: Config): RoutingConfig => {
-  if (config.routing) return config.routing;
-  return {
-    inboxes: {
-      default: {
-        subscribe: SUPPORTED_SOURCES.map((source) => ({ source, event_types: ["*"] })),
-      },
-    },
-  };
-};
-
-/** Validates and saves the new routing, then deploys unless --no-deploy */
-const applyRouting = async (
-  profileName: string,
-  config: Config,
-  routing: RoutingConfig,
-  noDeploy: boolean,
-): Promise<void> => {
-  const parsed = RoutingConfigSchema.safeParse(routing);
+/** Checked locally, before any request: the values are the user's own flags */
+const validDefinition = (definition: InboxConfig): InboxConfig => {
+  const parsed = InboxConfigSchema.safeParse(definition);
   if (!parsed.success) {
-    process.stderr.write(
-      "error: invalid routing config\n" +
-        parsed.error.issues.map((i) => `  - ${i.path.join(".")}: ${i.message}`).join("\n") +
-        "\n",
+    return fail(
+      "invalid subscribe rules\n" +
+        parsed.error.issues.map((i) => `  - ${i.path.join(".")}: ${i.message}`).join("\n"),
     );
-    process.exit(1);
   }
-
-  config.routing = parsed.data;
-  await saveConfig(profileName, config);
-  process.stderr.write("Updated the routing config\n");
-
-  if (noDeploy) {
-    process.stderr.write("Skipped deploy (--no-deploy). Run `pulse deploy` to apply.\n");
-    return;
-  }
-  await deployCommand([]);
+  return parsed.data;
 };
 
-const inboxCreate = async (args: string[]): Promise<void> => {
-  const { name, subscribe, noDeploy } = parseManageArgs(args, "create");
+const adminClient = (config: Config): AdminClient => {
+  const client = adminClientFor(config);
+  return client.isErr() ? fail(client.error.message) : client.value;
+};
+
+/** The Cron Trigger after a write: exit 1 when it had to change and could not */
+const convergeAfterWrite = async (config: Config, counts: ScheduleCounts): Promise<void> => {
+  const converged = await convergeCronTriggerAfterWrite(config, counts);
+  if (converged.isErr()) return fail(converged.error.message);
+  const note = converged.value === null ? null : cronTriggerNote(converged.value);
+  if (note !== null) process.stderr.write(`${note}\n`);
+};
+
+const inboxCreate = async (config: Config, args: string[]): Promise<void> => {
+  const { name, subscribe } = parseManageArgs(args, "create");
   if (subscribe.length === 0) {
     process.stderr.write(
       "error: --subscribe is required for create\n  e.g. pulse inbox create ci-watch --subscribe github:push.*\n",
     );
     process.exit(1);
   }
-  const rules = parseSubscribeFlags(subscribe);
+  const definition = validDefinition({ subscribe: parseSubscribeFlags(subscribe) });
+  const client = adminClient(config);
 
-  const profileName = await resolveProfile();
-  const config = await loadConfig(profileName);
-  const routing = materializeRouting(config);
-
-  if (routing.inboxes[name]) {
-    process.stderr.write(
-      `error: inbox '${name}' already exists. Use \`pulse inbox update ${name}\` to change its rules.\n`,
+  // `null`: only if the inbox does not exist yet (api.md §4)
+  const written = await client.putInboxDefinition(name, { expected_revision: null, definition });
+  if (written.isErr()) {
+    return fail(
+      written.error.code === "conflict"
+        ? `inbox '${name}' already exists. Use \`pulse inbox update ${name}\` to change its rules.`
+        : written.error.message,
     );
-    process.exit(1);
   }
-
-  routing.inboxes[name] = { subscribe: rules };
-  process.stderr.write(`Adding inbox '${name}'\n`);
-  await applyRouting(profileName, config, routing, noDeploy);
+  process.stderr.write(`Created inbox '${name}' (revision ${written.value.revision})\n`);
+  await convergeAfterWrite(config, written.value);
 };
 
-const inboxUpdate = async (args: string[]): Promise<void> => {
-  const { name, subscribe, noDeploy } = parseManageArgs(args, "update");
+const inboxUpdate = async (config: Config, args: string[]): Promise<void> => {
+  const { name, subscribe } = parseManageArgs(args, "update");
   if (subscribe.length === 0) {
     process.stderr.write(
       "error: --subscribe is required for update (rules are replaced as a whole)\n",
     );
     process.exit(1);
   }
-  const rules = parseSubscribeFlags(subscribe);
+  const rules = validDefinition({ subscribe: parseSubscribeFlags(subscribe) }).subscribe;
+  const client = adminClient(config);
 
-  const profileName = await resolveProfile();
-  const config = await loadConfig(profileName);
-  const routing = materializeRouting(config);
-
-  if (!routing.inboxes[name]) {
-    process.stderr.write(
-      `error: inbox '${name}' does not exist. Use \`pulse inbox create ${name}\` to add it.\n`,
+  const current = await client.getInboxDefinition(name);
+  if (current.isErr()) {
+    return fail(
+      current.error.code === "not_found"
+        ? `inbox '${name}' does not exist. Use \`pulse inbox create ${name}\` to add it.`
+        : current.error.message,
     );
-    process.exit(1);
   }
 
-  routing.inboxes[name] = { ...routing.inboxes[name]!, subscribe: rules };
-  process.stderr.write(`Updating subscribe rules for inbox '${name}'\n`);
-  await applyRouting(profileName, config, routing, noDeploy);
+  // Only the rules change; the compare-and-swap keeps a concurrent write from being lost
+  const written = await client.putInboxDefinition(name, {
+    expected_revision: current.value.revision,
+    definition: { ...current.value.definition, subscribe: rules },
+  });
+  if (written.isErr()) {
+    return fail(
+      written.error.code === "conflict"
+        ? `inbox '${name}' changed between reading and writing it. Re-run the command.`
+        : written.error.message,
+    );
+  }
+  process.stderr.write(
+    written.value.changed
+      ? `Updated the subscribe rules of inbox '${name}' (revision ${written.value.revision})\n`
+      : `The subscribe rules of inbox '${name}' are already these; nothing was written\n`,
+  );
+  await convergeAfterWrite(config, written.value);
 };
 
-const inboxDelete = async (args: string[]): Promise<void> => {
-  const { name, noDeploy } = parseManageArgs(args, "delete");
+const inboxDelete = async (config: Config, args: string[]): Promise<void> => {
+  const { name } = parseManageArgs(args, "delete");
+  const client = adminClient(config);
 
-  const profileName = await resolveProfile();
-  const config = await loadConfig(profileName);
-  const routing = materializeRouting(config);
-
-  if (!routing.inboxes[name]) {
-    process.stderr.write(`error: inbox '${name}' does not exist\n`);
-    process.exit(1);
+  const deleted = await client.deleteInboxDefinition(name);
+  if (deleted.isErr()) {
+    return fail(
+      deleted.error.code === "not_found" ? `inbox '${name}' does not exist` : deleted.error.message,
+    );
   }
-
-  // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-  delete routing.inboxes[name];
   process.stderr.write(
-    `Removing inbox '${name}' from the routing config.\n` +
-      "Stored events are not deleted; they expire via retention (default 24h).\n",
+    `Deleted inbox '${name}'.\n` +
+      "Stored events are not deleted; they expire via retention (the default, 24h).\n",
   );
-  if (Object.keys(routing.inboxes).length === 0) {
-    process.stderr.write("warning: no inboxes remain; all incoming events will be dropped\n");
-  }
-  await applyRouting(profileName, config, routing, noDeploy);
+  await convergeAfterWrite(config, deleted.value);
 };
